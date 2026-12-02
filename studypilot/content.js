@@ -885,6 +885,14 @@
             if (recoveryOk) {
               const selKey = parsedQ.questionNumber || parsedQ.id || String(missing.questionNumber);
               currentSelections[selKey] = consensus.selectedKey;
+              const recOpt = Array.isArray(parsedQ.options)
+                ? parsedQ.options.find(o => o.key.toLowerCase() === String(consensus.selectedKey).toLowerCase())
+                : null;
+              currentSelectionMeta[selKey] = {
+                questionSig: (Mastermind && typeof Mastermind.buildQuestionSig === 'function') ? Mastermind.buildQuestionSig(parsedQ) : (parsedQ.questionSig || ''),
+                selectedKey: consensus.selectedKey,
+                selectedText: recOpt ? recOpt.cleanText : ''
+              };
             }
           }
           saveQuizSelections(currentQuizId, currentSelections, currentSelectionMeta, pastAttempts.length + 1);

@@ -3348,7 +3348,40 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         });
         expect(solved.selectedKey).toBe("b");
         expect(solved.councilOutcome).toBe("arbiter");
-        expect(solved.engine).toContain("AI Arbiter");
+        // Must exclude BOTH Scholar (groq) and Auditor (gemini) so neutral 3rd provider (nvidia) arbitrates!
+        expect(solved.engine).toBe("AI Arbiter (nvidia)");
+      } finally {
+        global.fetch = originalFetch;
+      }
+
+      // Tricky negative Data Link question MUST go to AI Council (never hijacked by Step 0 Bridge regex!)
+      const hijackQ = {
+        id: "q_neg_bridge",
+        questionNumber: 1,
+        questionText: "Which statement is INCORRECT about a device that operates at the data link layer?",
+        traps: { hasNegativeConstraint: true, hasDualOptionTrap: false },
+        options: [
+          { key: "a", cleanText: "A bridge filters frames using MAC addresses" },
+          { key: "b", cleanText: "A bridge connects dissimilar application protocols across SMTP and HTTP" },
+          { key: "c", cleanText: "Switches operate at Layer 2" }
+        ]
+      };
+      global.fetch = (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ selectedKey: "b", alternateKey: "c", verdict: "approve", reasoning: "Incorrect statement about L2 bridge", confidence: 0.99 }) } }],
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ verdict: "approve", selectedKey: "b", critique: "Verified negative constraint", confidence: 0.99 }) }] } }]
+        })
+      }) as any) as any;
+      try {
+        const negSolved = await bg.executeBackgroundAiSolve(hijackQ, "Network Basics (CSIT127)", {
+          groqApiKey: "test-groq",
+          geminiApiKey: "test-gemini",
+          nvidiaApiKey: "test-nvidia"
+        });
+        expect(negSolved.selectedKey).toBe("b");
+        expect(negSolved.engine).toContain("AI Council");
       } finally {
         global.fetch = originalFetch;
       }

@@ -540,6 +540,9 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
     }
   } catch (err) {
     diagnostics.push(`${provider}/${modelName}:err(${err.message || 'timeout'})`);
+    if (err && (err.name === 'AbortError' || /abort|timeout/i.test(err.message || ''))) {
+      modelCooldowns.set(`${provider}:${modelName}`, Date.now() + 180000);
+    }
     console.warn(`[StudyPilot Background] ${provider} (${modelName}) error: ${err.message}`);
   }
   return null;
@@ -683,7 +686,7 @@ function isOptionTextExcluded(optionText, excludedOptionTexts = []) {
   return excludedOptionTexts.some(ex => String(ex || '').toLowerCase().replace(/\s+/g, ' ').trim() === norm);
 }
 
-function buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, userConfig = {}) {
+function extractSubjectCurriculumRules(question, courseContext) {
   const combinedContext = `${courseContext || ''} ${question.questionText || ''}`.toLowerCase();
   
   let subjectHeader = `Course Subject: ${courseContext || 'Computer Science / BCA'}`;
@@ -839,6 +842,12 @@ function buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, us
     domainRules = `   - Core Academic Rigor: Apply foundational computer science definitions, formal specification rules, and first-principles logic.`;
   }
 
+  return { subjectHeader, textbookAuthority, domainRules };
+}
+
+function buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, userConfig = {}) {
+  const { subjectHeader, textbookAuthority, domainRules } = extractSubjectCurriculumRules(question, courseContext);
+
   const lectureBlock = userConfig && userConfig.lectureDigest
     ? `\n=== COURSE LECTURE & STUDY MATERIAL EXCERPT (PRIMARY SOURCE) ===\n${userConfig.lectureDigest}\n`
     : '';
@@ -898,32 +907,48 @@ ${responseSchema}`;
 
 function getProviderSlots(userConfig = {}) {
   return [
-    { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 5500 },
-    { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: userConfig.cerebrasApiKey || '', timeoutMs: 4500 },
+    { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 8000 },
+    { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: userConfig.cerebrasApiKey || '', timeoutMs: 5000 },
     { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 4500 },
-    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 5000 },
+    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 6000 },
     { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB), timeoutMs: 4500 }
   ].filter(slot => Boolean(slot.apiKey));
 }
 
-async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagnostics, excludeProvider = null, excludeModel = null) {
-  const ordered = excludeProvider
+async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagnostics, excludeList = [], deadlineTs = Date.now() + 24000) {
+  const exclusions = Array.isArray(excludeList)
+    ? excludeList.filter(Boolean)
+    : (excludeList ? [excludeList] : []);
+  const excludedProviders = new Set(exclusions.map(e => typeof e === 'string' ? e : e.provider).filter(Boolean));
+  const excludedModelPairs = new Set(
+    exclusions
+      .filter(e => typeof e === 'object' && e.provider && e.modelName)
+      .map(e => `${e.provider}:${e.modelName}`)
+  );
+
+  // Try completely independent providers first, then fall back to non-excluded models within excluded providers.
+  const ordered = excludedProviders.size > 0
     ? [
-        ...slots.filter(s => s.provider !== excludeProvider),
-        ...slots.filter(s => s.provider === excludeProvider)
+        ...slots.filter(s => !excludedProviders.has(s.provider)),
+        ...slots.filter(s => excludedProviders.has(s.provider))
       ]
     : slots;
 
   for (const slot of ordered) {
     for (const modelName of slot.models) {
-      if (excludeProvider === slot.provider && excludeModel === modelName) continue;
+      if (Date.now() >= deadlineTs) {
+        diagnostics.push('budget_deadline_reached');
+        return null;
+      }
+      if (excludedModelPairs.has(`${slot.provider}:${modelName}`)) continue;
+      const remainingMs = Math.max(1500, deadlineTs - Date.now());
       const res = await invokeRawJsonCall({
         provider: slot.provider,
         modelName,
         systemPrompt,
         userPrompt,
         apiKey: slot.apiKey,
-        timeoutMs: slot.timeoutMs,
+        timeoutMs: Math.min(slot.timeoutMs, remainingMs),
         diagnostics
       });
       if (res && res.parsed) {
@@ -935,6 +960,7 @@ async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagno
 }
 
 async function executeBackgroundAiSolve(question, courseContext, userConfig = {}) {
+  const deadlineTs = Date.now() + 24000;
   const options = Array.isArray(question.options) ? question.options : [];
   const excludedTexts = Array.isArray(userConfig.excludedOptionTexts) ? userConfig.excludedOptionTexts : [];
 
@@ -945,28 +971,14 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     : '(Short-answer / non-MCQ prompt)';
   const marksHeader = (question.marks && question.marks >= 2) ? `[Worth ${question.marks} Marks — High-Stakes Assessment Question]\n` : '';
 
-  // 0. Check deterministic Academic Knowledge Engine ONLY if verified & not excluded by Mastermind
-  if (question.questionType !== 'text' && question.questionType !== 'select') {
-    const deterministic = solveWithAcademicHeuristics(question, courseContext);
-    if (deterministic && deterministic.engine === 'Academic Knowledge Engine') {
-      const matchedOpt = options.find(o => o.key.toLowerCase() === String(deterministic.selectedKey).toLowerCase());
-      if (matchedOpt && !isOptionTextExcluded(matchedOpt.cleanText, excludedTexts)) {
-        return {
-          ...deterministic,
-          provider: 'knowledge-engine',
-          councilOutcome: 'knowledge-engine'
-        };
-      }
-    }
-  }
-
   const prompt = buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, userConfig);
+  const { domainRules } = extractSubjectCurriculumRules(question, courseContext);
   const diagnostics = [];
   const slots = getProviderSlots(userConfig);
 
-  // Stage 1: Blind-First Scholar Solve across live providers
+  // Stage 1: Blind-First Scholar Solve across live Frontier AI providers (NEVER short-circuited by regex!)
   const scholarSystem = 'You are Agent 2 (Scholar), an elite university computer science solver. Derive the answer rigorously before picking the matching option. Return strictly valid JSON.';
-  const scholarRaw = await runFirstAvailableProvider(slots, scholarSystem, prompt, diagnostics);
+  const scholarRaw = await runFirstAvailableProvider(slots, scholarSystem, prompt, diagnostics, [], deadlineTs);
   let primary = scholarRaw
     ? normalizeSolvedResult(scholarRaw.parsed, question, `${scholarRaw.provider} (${scholarRaw.modelName})`, scholarRaw.provider)
     : null;
@@ -982,14 +994,31 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     }
   }
 
-  // Fallback high-stakes retry once after short backoff if transient rate-limit occurred
-  if (!primary && userConfig.isHighStakes) {
+  // Fallback high-stakes retry once after short backoff if transient rate-limit occurred and budget permits
+  if (!primary && userConfig.isHighStakes && Date.now() + 2500 < deadlineTs) {
     console.warn('[StudyPilot Cascade] High-Stakes question AI cascade missed. Performing 1.2s backoff retry...');
     await new Promise(r => setTimeout(r, 1200));
-    const retryRaw = await runFirstAvailableProvider(slots, scholarSystem, prompt, diagnostics);
+    const retryRaw = await runFirstAvailableProvider(slots, scholarSystem, prompt, diagnostics, [], deadlineTs);
     primary = retryRaw
       ? normalizeSolvedResult(retryRaw.parsed, question, `${retryRaw.provider} (${retryRaw.modelName})`, retryRaw.provider)
       : null;
+  }
+
+  // Emergency Verified Dictionary Lookup ONLY when all live cloud APIs failed/offline AND question has no negative trap!
+  const hasNegative = Boolean((question.traps && question.traps.hasNegativeConstraint) || /\b(not|except|incorrect|false|never|unlikely|cannot)\b/i.test(question.questionText || ''));
+  if (!primary && !hasNegative && question.questionType !== 'text' && question.questionType !== 'select') {
+    const deterministic = solveWithAcademicHeuristics(question, courseContext);
+    if (deterministic && deterministic.engine === 'Academic Knowledge Engine') {
+      const matchedOpt = options.find(o => o.key.toLowerCase() === String(deterministic.selectedKey).toLowerCase());
+      if (matchedOpt && !isOptionTextExcluded(matchedOpt.cleanText, excludedTexts)) {
+        return {
+          ...deterministic,
+          provider: 'knowledge-engine-offline',
+          councilOutcome: 'offline-dictionary',
+          providerDiagnostics: diagnostics
+        };
+      }
+    }
   }
 
   if (!primary) {
@@ -1006,14 +1035,15 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     };
   }
 
-  // Stage 2: Cross-Family Adversarial Auditor AI Review (skip duplicate call ONLY for simple high-volume >15q assessments when 1 provider left & already high confidence)
+  // Stage 2: Cross-Family Adversarial Auditor AI Review (grounded in syllabus rules + lecture KB!)
   const isMCQ = question.questionType !== 'text' && question.questionType !== 'select' && options.length > 0;
-  if (isMCQ && scholarRaw) {
+  if (isMCQ && scholarRaw && Date.now() + 1800 < deadlineTs) {
     const chosenOpt = options.find(o => o.key.toLowerCase() === primary.selectedKey);
     const lectureSection = userConfig.lectureDigest ? `Lecture Material Excerpt:\n${userConfig.lectureDigest}\n\n` : '';
+    const syllabusSection = domainRules ? `Syllabus & Mental Compiler Rules (Ground Truth):\n${domainRules}\n\n` : '';
     const excludedNote = excludedTexts.length > 0 ? `Empirically Disproven Options (MUST NOT BE PICKED): ${excludedTexts.join(' | ')}\n` : '';
 
-    const auditPrompt = `${lectureSection}${excludedNote}Question: ${question.questionText}
+    const auditPrompt = `${lectureSection}${syllabusSection}${excludedNote}Question: ${question.questionText}
 Options:
 ${optionsStr}
 
@@ -1021,11 +1051,11 @@ Candidate Answer by Scholar: (${primary.selectedKey}) ${chosenOpt ? chosenOpt.cl
 Scholar Reasoning: "${primary.reasoning}"
 
 Your Role (Agent 3 — Adversarial Devil's Advocate):
-Critically try to DISPROVE Scholar's choice. Check:
+Critically verify Scholar's choice against Syllabus Ground Truth and Lecture Excerpt. Check:
 1. Does the Question contain a negative trap (NOT / EXCEPT / FALSE / INCORRECT) that Scholar inverted?
-2. Is there a Java syntax / compiler error or missing constraint (e.g. 'new Interface()', private vs public, static call)?
-3. Are TWO options actually true so a composite option ('Both', 'All of the above', 'Both C & E') beats a partial single answer?
-4. Does the Course Lecture Excerpt contradict Scholar's answer?
+2. Is there a Java compiler error (new Interface(), static interface call via object reference, non-public method implementation)?
+3. Are TWO options actually true so a composite option ('Both', 'All of the above', 'Both C & E') beats a single option?
+4. Does Lecture Excerpt or Syllabus Ground Truth contradict Scholar?
 5. Is the chosen option in the Disproven list?
 
 Return strictly valid JSON:
@@ -1033,11 +1063,11 @@ Return strictly valid JSON:
 
     const auditorRaw = await runFirstAvailableProvider(
       slots,
-      'You are Agent 3 (Adversarial Exam Auditor). Challenge weak reasoning ruthlessly. Return strictly valid JSON.',
+      'You are Agent 3 (Adversarial Exam Auditor). Challenge weak reasoning ruthlessly using the provided Syllabus Rules. Return strictly valid JSON.',
       auditPrompt,
       diagnostics,
-      scholarRaw.provider,
-      scholarRaw.modelName
+      [{ provider: scholarRaw.provider, modelName: scholarRaw.modelName }],
+      deadlineTs
     );
 
     if (auditorRaw && auditorRaw.parsed) {
@@ -1059,8 +1089,8 @@ Return strictly valid JSON:
         primary.alternateKey = auditorKey;
         const critiqueText = aParsed.critique || aParsed.reasoning || `Auditor favored (${auditorKey}).`;
 
-        // Stage 3: Supreme Arbiter Side-by-Side Debate Judge
-        const arbiterPrompt = `${lectureSection}Question: ${question.questionText}
+        // Stage 3: Supreme Arbiter Side-by-Side Debate Judge (Excludes BOTH Scholar & Auditor so a neutral 3rd model decides!)
+        const arbiterPrompt = `${lectureSection}${syllabusSection}Question: ${question.questionText}
 Options:
 ${optionsStr}
 
@@ -1070,16 +1100,19 @@ ${primary.reasoning}
 Debate Case B — Option (${auditorKey}) "${auditorOpt ? auditorOpt.cleanText : ''}":
 ${critiqueText}
 
-As Supreme Arbiter, judge Case A vs Case B strictly by textbook accuracy, negative constraints, and Lecture Material Excerpt.
+As independent Supreme Arbiter, judge Case A vs Case B strictly by the Syllabus Rules above, negative constraints, and Lecture Material Excerpt.
 Return strictly valid JSON: {"winnerKey": "${primary.selectedKey}" or "${auditorKey}", "reasoning": "<concise final verdict>", "confidence": 0.99}`;
 
         const arbiterRaw = await runFirstAvailableProvider(
           slots,
-          'You are the Supreme Academic Arbiter judging a dispute between Solver and Auditor. Return strictly valid JSON.',
+          'You are the independent Supreme Academic Arbiter judging a dispute between Solver and Auditor. Return strictly valid JSON.',
           arbiterPrompt,
           diagnostics,
-          auditorRaw.provider,
-          auditorRaw.modelName
+          [
+            { provider: scholarRaw.provider, modelName: scholarRaw.modelName },
+            { provider: auditorRaw.provider, modelName: auditorRaw.modelName }
+          ],
+          deadlineTs
         );
 
         if (arbiterRaw && arbiterRaw.parsed) {

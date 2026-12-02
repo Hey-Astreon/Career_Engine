@@ -6,7 +6,7 @@
 > **FOUNDER:** Roushan Kumar ([@Hey-Astreon](https://github.com/Hey-Astreon))  
 > **CO-FOUNDER:** Ayushi Raj ([@Ayushi507](https://github.com/Ayushi507))  
 > **OVERRIDE SECURITY CODE:** `9926`  
-> **LAST COGNITIVE SYNC:** December 3, 2026 (Phase 145.26: StudyPilot v3.0 — Lecture RAG, 3-Role Adversarial AI Council, Shuffle-Proof Semantic Mastermind & 4-Gate Zero-Blank Airlock)
+> **LAST COGNITIVE SYNC:** December 3, 2026 (Phase 145.27: Live Microsoft Edge MV3 E2E Verification, Neutral 3rd-Provider Arbiter, Negative Regex Anti-Hijack & Syllabus-Grounded Auditor)
 
 ---
 
@@ -6450,3 +6450,34 @@ graph TD
   - **Rule (Fail Loudly Instead of Guessing `'a'`):** Never let an API outage or timeout degrade into picking option `'a'` silently; propagate `{ failed: true }` through Auditor and halt before burning attempts.
   - **Rule (Content-Addressed Quiz Memory & Lecture Grounding):** Store retry history by `(questionSig, normalizedOptionText)` and capture `#region-main` lecture notes as primary RAG context so shuffled Moodle quizzes never corrupt deduction tables.
 - **Status:** Complete. **63 / 63 Vitest tests passing**, `npx tsc --noEmit` **0 errors**, `node --check` clean on all `.js` files in `studypilot/`, repackaged `studypilot-extension.zip` (**96.0 KB**), committed & pushed to `origin/main`.
+
+### 🔬 Phase 145.27: Live Microsoft Edge MV3 E2E Verification, Neutral 3rd-Provider Arbiter & Negative-Trap Hardening (December 3, 2026)
+- **The Exact Challenge & Mistake Encountered:**
+  1. **Step 0 Regex Hijack on Negative Questions (`"Which statement is INCORRECT about a device that operates at the data link layer?"`):**
+     - Live probing revealed `executeBackgroundAiSolve` called `solveWithAcademicHeuristics` BEFORE the AI Council, returning wrong option `'a'` (`Academic Knowledge Engine`) without letting Scholar or Auditor evaluate the `"INCORRECT"` constraint.
+  2. **Circular Self-Arbitration + Un-grounded Auditor (`AI Arbiter (groq)`):**
+     - Live tracing against Groq + Gemini on Java 8's `obj.staticMethod()` interface rule caught two subtle defects:
+       (a) Gemini Auditor (`gemini-2.5-flash`) was NOT sent `ACADEMIC PRINCIPLES & SYLLABUS` (`domainRules`), so it confused Java class static rules with Java interface rules and wrongly challenged Groq's correct `'b'` answer;
+       (b) Stage 3 Supreme Arbiter only excluded `auditRaw.provider` (`gemini`), sending arbitration straight back to `scholarRaw.provider` (`groq/openai/gpt-oss-120b`) instead of a genuinely neutral 3rd provider (`nvidia`).
+  3. **Stale Dead-Endpoint Timeout Waste (`AbortError`):**
+     - Live HTTP probing across all endpoints revealed `gemini-2.5-flash` (1.8s), `gemini-flash-lite-latest` (0.38s), all 3 Groq models (1.8–3.2s), and both NVIDIA NIM models (`minimax-m3.1-flash` 2.6s, `nemotron-3.5-lightning` 1.35s) return `200 OK`, whereas `gemini-4-hydrogen`/`argon`/`3.x` returned 404 or timed out at 5s — and timeouts were not triggering `modelCooldowns`.
+  4. **Missing-Question Recovery `selectionMeta` Sync Gap (`content.js`):**
+     - Inspector's recovery path updated `currentSelections[selKey]` without updating `currentSelectionMeta[selKey]`.
+- **The Concrete Surgical Fix:**
+  1. **`studypilot/background.js`:**
+     - Removed Step 0 pre-AI regex hijack: **Live Frontier AI Council is unconditionally Priority 1**. `solveWithAcademicHeuristics` only serves as a non-negative offline fallback when all cloud APIs fail.
+     - Extracted `extractSubjectCurriculumRules(question, courseContext)` and injected syllabus ground truth into **all 3 stages** (Scholar, Adversarial Auditor, Supreme Arbiter).
+     - Upgraded `runFirstAvailableProvider` to accept an exclusion array `[{ provider, modelName }]` so Stage 3 Arbiter excludes **both Scholar AND Auditor**, routing ties straight to a 3rd independent provider (`NVIDIA NIM` / `Cerebras`).
+     - Added cooldown on `AbortError`/timeouts (`180s`), bumped Groq timeout to `8000ms`, and added a hard `24s` wall-clock budget inside `executeBackgroundAiSolve`.
+  2. **`studypilot/content.js`:**
+     - Updated missing-question recovery to refresh `currentSelectionMeta[selKey]` (`questionSig`, `selectedKey`, `selectedText`) alongside `currentSelections`.
+  3. **Real Browser + Live LLM Verification (Microsoft Edge MV3 + Playwright + Live Groq/Gemini):**
+     - Launched real Microsoft Edge (`msedge.exe`) with unpacked `studypilot/` extension loaded natively (`chrome-extension://.../background.js`), routing `https://amigo.amityonline.com/**` locally while all `api.groq.com`, `generativelanguage.googleapis.com`, and `integrate.api.nvidia.com` calls executed live:
+       - Lecture page `2.1.5`: Shadow HUD mounted (`#studypilot-root`), KB stored in `chrome.storage.local` (`sp_course_kb_cse433`).
+       - Attempt page (with hidden Moodle `value="-1"` clear-choice radios + negative Bridge trap + Lecture 2.1.5 grounding + Java 8 static interface call + 6 choices + shortanswer text input): autonomously solved **4 / 4** (`q1_b`, `q2_b`, `q3_c`, `21`) and saved `selectionMeta`.
+       - `summary.php?attempt=9001` (`Not yet answered` row) and `summary.php?attempt=9002` (`2nd Module Assessment`): **both blocked auto-submit** (`false`).
+- **Hard-Won Engineering Experience & Rules:**
+  - **Rule (All 3 Council Roles Receive Ground Truth):** Never deprive Auditor or Arbiter of the domain syllabus / lecture digest provided to Scholar; otherwise Auditor hallucinates contradicts against true textbook constraints.
+  - **Rule (No Defendant Judges Their Own Appeal):** Stage 3 Supreme Arbiter MUST exclude both Scholar's and Auditor's providers/models so tie-breaking routes to a neutral 3rd model family.
+  - **Rule (Verify Unpacked Extension in Real Browser + Live Endpoints):** Unit mocks never expose 404/timeout latency stalls or model disagreements; test unpacked MV3 service worker + DOM injection in real Edge/Chrome against tricky questions before declaring complete.
+- **Status:** Complete. **63 / 63 Vitest tests passing**, `npx tsc --noEmit` **0 errors**, `node --check` clean, real Edge MV3 + live Groq/Gemini/NVIDIA E2E verified, repackaged `studypilot-extension.zip`, committed & pushed to `origin/main`.
