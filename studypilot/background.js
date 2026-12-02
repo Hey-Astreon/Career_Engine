@@ -23,7 +23,7 @@ const FRONTIER_GEMINI_MODELS = [
   'gemini-3.6-flash',
   'gemini-3.5-flash'
 ];
-const LITE_GEMINI_MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
+const LITE_GEMINI_MODELS = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
 const NVIDIA_MODELS = ['minimaxai/minimax-m3.1-flash', 'nvidia/nemotron-3.5-lightning-30b-a3b'];
 
 // Zero-config academic runtime inference blobs
@@ -495,7 +495,7 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
           { role: 'user', content: userPrompt }
         ],
         temperature: 0.0,
-        max_tokens: 400
+        max_tokens: 1200
       };
     } else {
       // Groq
@@ -687,162 +687,121 @@ function isOptionTextExcluded(optionText, excludedOptionTexts = []) {
 }
 
 function extractSubjectCurriculumRules(question, courseContext) {
-  const combinedContext = `${courseContext || ''} ${question.questionText || ''}`.toLowerCase();
-  
-  let subjectHeader = `Course Subject: ${courseContext || 'Computer Science / BCA'}`;
-  let textbookAuthority = 'standard university curriculum and accredited textbook definitions';
-  let domainRules = '';
+  const optionsText = Array.isArray(question && question.options)
+    ? question.options.map(o => o.cleanText || '').join(' ')
+    : '';
+  const selectText = Array.isArray(question && question.selectControls)
+    ? question.selectControls.map(sc => `${sc.prompt || ''} ${(sc.choices || []).map(c => c.text || '').join(' ')}`).join(' ')
+    : '';
+  const combinedContext = `${courseContext || ''} ${(question && question.questionText) || ''} ${optionsText} ${selectText}`.toLowerCase();
+  const questionSpecificText = `${(question && question.questionText) || ''} ${optionsText} ${selectText}`.toLowerCase();
 
-  if (/java|csit120|object\s*oriented|oop|procedure\s*oriented|\bpop\b|class.*object|inheritance|polymorphism|encapsulation|jvm|bytecode|package|exception|throwable|try\b|catch\b|finally\b|throws?\b|runtimeexception|interfaces?|constructor|wrapper|command\s*line|autoboxing|unboxing|finalize/i.test(combinedContext)) {
-    subjectHeader = `Course Subject: ${courseContext || 'Object Oriented Programming Using Java (CSIT120) - Semester III'}`;
-    textbookAuthority = `standard academic Java textbooks (Specifically: Herbert Schildt, "Java: The Complete Reference", and E. Balagurusamy, "Programming with Java")`;
-    domainRules = `   - Procedure Oriented Programming (POP) vs Object Oriented Programming (OOP):
-     * POP Approach: Top-down approach. Divides programs into functions/procedures. Emphasis on algorithms and doing things.
-     * POP Data: Data moves freely from function to function. Global data is shared, making it vulnerable and less secure.
-     * OOP Approach: Bottom-up approach. Divides programs into objects and classes. Emphasis on data and objects.
-     * OOP Security & Encapsulation: Wraps data and methods into a single unit (class); achieves data hiding so external functions cannot access private data.
-     * Reusability: OOP achieves code reusability through Inheritance.
-     * Polymorphism: Ability to take more than one form (Compile-time: method overloading; Run-time: method overriding).
-   - Java Architecture & Execution:
-     * Platform Independence: Java compiler (javac) compiles source code (.java) into Bytecode (.class), which is executed by the Java Virtual Machine (JVM). "Write Once, Run Anywhere" (WORA).
-     * Memory Management: Automatic garbage collection. No explicit memory management or pointers.
-     * Classes & Objects: A class is a template or blueprint. An object is a runtime instance created via the 'new' keyword.
-     * Constructors: Special method with the SAME NAME as the class and NO return type (not even void), used to initialize objects.
-     * Access Specifiers: private (class only), default (package-private), protected (package + subclasses), public (accessible everywhere).
-   - Control Statements, Loops & Arrays:
-     * switch expressions: Support byte, short, char, int, String, and enum (do NOT support float, double, boolean, long). 'break' terminates switch/loop; 'continue' skips to next iteration.
-     * Loops: 'do-while' is an exit-controlled loop that executes at least once before testing condition; 'while' and 'for' are entry-controlled.
-     * Arrays: Fixed size, 0-indexed, dynamic objects. Size determined by 'array.length' property (not a method). Illegal index access throws 'ArrayIndexOutOfBoundsException'.
-   - Inheritance, Interfaces, Abstract & Final:
-     * Class Inheritance: Single inheritance only via 'extends' keyword. Multiple inheritance achieved through 'implements' with interfaces.
-     * 'super' keyword: Calls immediate parent class constructor super() or method super.method(). 'this' refers to current object.
-     * Abstract classes: Declared with 'abstract', cannot be instantiated directly with 'new', can contain both abstract and concrete methods.
-     * 'final' keyword: 'final' variable is constant; 'final' method cannot be overridden; 'final' class cannot be inherited.
-   - Java Packages & CLASSPATH (Module 2):
-     * Types of Packages: Exactly TWO types: Built-in packages (Java API) and User-defined packages (custom packages created with 'package' keyword).
-     * Package Statement: Must be the FIRST non-comment statement in a Java source file.
-     * Import Statement: 'import' keyword accesses classes of other packages (e.g. import java.util.*;).
-     * Default Package: 'java.lang' is automatically imported into every Java program without explicit import.
-     * Common Built-in Packages: java.lang (core/system), java.util (collections/scanner), java.io (streams/files), java.net (sockets), javax.swing (GUI).
-     * CLASSPATH: Environment variable guiding javac and JVM to locate user-defined classes and packages.
-     * Access Control across Packages: 'private' (same class only), 'default' (same package only), 'protected' (same package + subclasses in other packages), 'public' (accessible everywhere).
-   - Java Exception Handling (Module 2):
-     * Hierarchy: 'java.lang.Throwable' is the root superclass of all errors and exceptions. Subclasses are 'Exception' (recoverable) and 'Error' (severe system problems like OutOfMemoryError, not catchable).
-     * Checked vs Unchecked: Checked exceptions are checked at compile time and must be handled or declared with 'throws' (IOException, SQLException, ClassNotFoundException). Unchecked exceptions inherit from RuntimeException and occur at runtime (ArithmeticException, NullPointerException, ArrayIndexOutOfBoundsException).
-     * 5 Keywords: 'try' (encloses code that may throw), 'catch' (handles specific exception), 'finally' (always executes for cleanup regardless of exception), 'throw' (explicitly throws an exception object), 'throws' (declares exceptions in method signature).
-     * Multiple Catch Order: Must order from most specific subclass to most generic superclass (e.g. ArithmeticException before Exception).
-   - Constructors, Wrapper Classes & Command Line Arguments (Module 3):
-     * Constructors: Same name as class, NO return type (not even void). Automatically called when object instantiated via 'new'. Cannot be static, final, abstract, or synchronized. Cannot be inherited, so cannot be overridden (can only be overloaded).
-     * Types: Default constructor (no-arg, generated automatically by compiler ONLY if no other constructor is defined), Parameterized constructor (passes arguments for initialization), Copy constructor (initializes object using values of another object).
-     * Constructor Chaining: 'this()' calls another constructor in same class; 'super()' calls superclass constructor. Either MUST be the FIRST statement in constructor body.
-     * Garbage Collection & finalize(): JVM automatically manages memory through garbage collection. System.gc() requests GC. finalize() method was declared in java.lang.Object (called prior to garbage collection of object).
-     * Wrapper Classes: Provide object representations for primitive types (int -> Integer, char -> Character, byte -> Byte, short -> Short, long -> Long, float -> Float, double -> Double, boolean -> Boolean). All numeric wrapper classes inherit from 'java.lang.Number'.
-     * Autoboxing & Unboxing: Autoboxing is automatic conversion from primitive to wrapper object (e.g. Integer x = 5;); Unboxing is automatic conversion from wrapper object to primitive (e.g. int y = x;).
-     * Parsing: Static methods like Integer.parseInt(str) return primitive int; Integer.valueOf(str) returns Integer object.
-     * Command Line Arguments: Passed as String array to main(String[] args). args[0] is the FIRST user argument (NOT the program name). args.length returns count of arguments (0 if none passed). Accessing args beyond args.length - 1 throws ArrayIndexOutOfBoundsException.
-   - Interfaces & Abstract Types (Module 4):
-     * Interface Definition: Pure abstract specification declared using 'interface' keyword. Cannot be instantiated directly with 'new' (e.g. 'new Book()' causes a COMPILE-TIME ERROR).
-     * Interface Variables: All fields declared in an interface are implicitly 'public static final' (constants). Must be explicitly initialized upon declaration; cannot be reassigned or modified (reassignment causes COMPILE-TIME ERROR).
-     * Interface Methods (Pre-Java 8): All methods are implicitly 'public abstract'. Implementing class MUST declare them with 'public' visibility (omitting 'public' reduces visibility and causes a COMPILE-TIME ERROR).
-     * Interface Methods (Java 8+):
-       - Default Methods: Declared with 'default' keyword; have a body; inherited by implementing classes; can be overridden. If two interfaces define identical default methods, implementing class must resolve ambiguity using 'InterfaceName.super.method()'.
-       - Static Methods: Declared with 'static' keyword; have a body; belong exclusively to the interface; CANNOT be inherited or overridden; MUST be invoked using interface name directly: 'InterfaceName.methodName()'. Invoking via instance reference (e.g. 'obj.staticMethod()') causes a COMPILE-TIME ERROR.
-     * Extending & Implementing: A class 'implements' one or more interfaces (multiple inheritance of interface). An interface 'extends' one or more interfaces.
-     * Marker Interface: Empty interface with no methods or fields (e.g. java.io.Serializable, java.lang.Cloneable, java.rmi.Remote).
-     * Functional Interface: Contains exactly ONE abstract method; annotated with @FunctionalInterface; enables lambda expressions.
-   - Multithreading & Concurrency (Module 4):
-     * Thread Creation: Two mechanisms: (1) Extending 'java.lang.Thread' class and overriding run(), (2) Implementing 'java.lang.Runnable' interface and passing to Thread constructor (preferred to preserve class inheritance).
-     * Execution Start: Thread is started using 'thread.start()' (which creates a new JVM OS thread and calls run()). Calling 'thread.run()' directly does NOT spawn a thread (runs synchronously on current thread).
-     * Lifecycle States: 6 states defined in Thread.State enum: NEW, RUNNABLE, BLOCKED, WAITING, TIMED_WAITING, TERMINATED.
-     * Thread Methods:
-       - 'Thread.sleep(millis)': Suspends current thread without releasing acquired monitor locks. Throws InterruptedException.
-       - 'thread.join()': Causes caller thread to wait until the target thread terminates.
-       - 'Thread.yield()': Pauses current thread to yield execution to equal-priority threads.
-       - Thread Priorities: Ranging from 1 (MIN_PRIORITY) to 10 (MAX_PRIORITY), default 5 (NORM_PRIORITY).
-     * Synchronization & Inter-Thread Communication:
-       - 'synchronized' keyword enforces mutual exclusion using object monitor locks.
-       - 'wait()', 'notify()', 'notifyAll()' are methods of 'java.lang.Object' (not Thread). Must be invoked inside a synchronized context on the monitor object, otherwise throws IllegalMonitorStateException. 'wait()' RELEASES the lock; 'sleep()' DOES NOT.
-     * Daemon Threads: Low-priority background service threads (e.g. Garbage Collector). Set via 'thread.setDaemon(true)' BEFORE start(). JVM terminates when all non-daemon user threads finish.
-   - Strings, AWT, Layout Managers & Event Handling (Module 5):
-     * String Immutability: 'String' objects in Java are immutable and stored in the String Constant Pool. Any concatenation or replacement produces a new object. '==' checks reference equality; '.equals()' checks character value equality.
-     * StringBuffer vs StringBuilder: 'StringBuffer' is mutable and thread-safe (synchronized methods); 'StringBuilder' is mutable, non-synchronized, and faster (introduced in Java 5).
-     * AWT Component Hierarchy: java.lang.Object -> Component -> Container -> Window -> Frame (or Container -> Panel -> Applet).
-     * Layout Managers:
-       - FlowLayout: Default layout for Panel and Applet. Arranges components in a line, left to right, wrapping to next line.
-       - BorderLayout: Default layout for Frame and Window. Arranges components in 5 regions: North, South, East, West, Center.
-       - GridLayout: Arranges components in a rectangular grid of equal-sized cells.
-     * Delegation Event Model: Event Sources generate Event Objects, which are handled by Event Listeners (interfaces containing handler callbacks like actionPerformed()).
-     * Adapter Classes: Abstract classes providing empty default implementations of listener interfaces (e.g. MouseAdapter, WindowAdapter) to simplify code.`;
-  } else if (/green\s*computing|cse433|green\s*it|carbon|sits\b|murugesan|unhelkar|rohs|weee|epeat/i.test(combinedContext)) {
-    subjectHeader = `Course Subject: ${courseContext || 'Green Computing (CSE433)'}`;
-    textbookAuthority = `standard university curriculum and textbook definitions (Specifically: San Murugesan & G.R. Gangadharan, "Harnessing Green IT: Principles and Practices", and Bhuvan Unhelkar, "Green IT Strategies and Applications")`;
-    domainRules = `   - Green Compliance & Protocols: ISO 14000/14001 (EMS Environmental Management Systems), ISO 14064 (GHG quantification and reporting), ISO 14040/14048 (LCA data documentation), ISO 50001 (Energy Management), RoHS (Lead, Mercury, Cadmium, Hexavalent Chromium, PBB, PBDE), WEEE, EPEAT (Bronze, Silver, Gold), Energy Star (EPA/DOE), Basel Convention / Basel Action Network (BAN).
-   - Emergent Carbon Issues: Scope 1 (direct/owned), Scope 2 (purchased electricity), Scope 3 (supply chain, employee travel, value chain), The Natural Step (Laws of Thermodynamics), Cap-and-Trade / Carbon Trading (allowances/permits), Carbon offsets.
-   - Ecodesign & Biomimicry: Design for Environment (DfE), Biomimicry (nature, ecosystems, Janine Benyus, waste equals food), Life Cycle Assessment 4 stages.
-   - SITS (Sustainable IT Services), Greening OF IT vs Greening BY IT, Green Supply Chain Management (GSCM), Trade-off Analysis, Impact and Change Propagation.
-   - Dichotomy of Developing Economies: Extended Producer Responsibility (EPR), informal e-waste hazards, technology leapfrogging.`;
-  } else if (/data\s*structure|algorithm|dsa|stack|queue|linked\s*list|binary\s*tree|graph|sorting/i.test(combinedContext)) {
-    subjectHeader = `Course Subject: ${courseContext || 'Data Structures and Algorithms'}`;
-    textbookAuthority = `standard academic textbooks (Specifically: Seymour Lipschutz, "Data Structures", and Cormen et al., "Introduction to Algorithms")`;
-    domainRules = `   - Stacks & Queues: Stack is LIFO (Last In, First Out) with push/pop operations. Queue is FIFO (First In, First Out) with enqueue/dequeue operations.
-   - Linear vs Non-linear: Arrays, Linked Lists, Stacks, Queues are Linear. Trees and Graphs are Non-linear.
-   - Tree Traversals: Inorder (Left-Root-Right), Preorder (Root-Left-Right), Postorder (Left-Right-Root).
-   - Complexity: Big-O asymptotic notation for time and space analysis.`;
-  } else if (/dbms|database|sql|relational|normalization|acid/i.test(combinedContext)) {
-    subjectHeader = `Course Subject: ${courseContext || 'Database Management Systems (DBMS)'}`;
-    textbookAuthority = `standard academic textbooks (Specifically: Silberschatz, Korth & Sudarshan, "Database System Concepts")`;
-    domainRules = `   - Relational Model: Relations (tables), Tuples (rows), Attributes (columns). Primary Key, Foreign Key.
-   - Normalization: 1NF (atomic values), 2NF (no partial dependency), 3NF (no transitive dependency), BCNF.
-   - ACID Properties: Atomicity (all or nothing), Consistency (preserves constraints), Isolation (concurrent transactions independent), Durability (persisted changes).`;
-  } else if (/network|csit127|transport\s*layer|application\s*layer|ftp\b|smtp|dns\b|dhcp|tftp|http\b|https|telnet|ssh\b|tcp\b|udp\b|osi\b|ip\s*address|subnet/i.test(combinedContext)) {
-    subjectHeader = `Course Subject: ${courseContext || 'Network Basics (CSIT127) - Semester III'}`;
-    textbookAuthority = `standard academic computer networking textbooks (Specifically: Andrew S. Tanenbaum & David J. Wetherall, "Computer Networks", and Behrouz A. Forouzan, "Data Communications and Networking", and Kurose & Ross, "Computer Networking: A Top-Down Approach")`;
-    domainRules = `   - Application Layer Protocols (Module 3):
-     * FTP (File Transfer Protocol):
-       - Employs TWO SEPARATE TCP CONNECTIONS: (1) Control Connection on TCP Port 21 (transfers commands/status codes, remains open throughout session), (2) Data Connection on TCP Port 20 (opens dynamically to transfer files, closes when transfer completes).
-       - Characteristics: Client initiates connection to server. Files can be both downloaded (get) and uploaded (put). Dual connections provide out-of-band control. If composite options include 'Both C & E' (e.g. files can be uploaded/downloaded AND dual connections used for control & data), select the composite option!
-     * TFTP (Trivial File Transfer Protocol): Operates over UDP Port 69. Connectionless, lightweight, minimal overhead, no authentication. Ideal for bootstrapping diskless systems and router firmware backups.
-     * DNS (Domain Name System): Resolves human-readable domain names to IP addresses. Operates primarily over UDP Port 53 (TCP Port 53 for zone transfers > 512 bytes). Record types: A (IPv4), AAAA (IPv6), CNAME (canonical alias), MX (mail exchanger), PTR (reverse lookup).
-     * Email Protocols:
-       - SMTP (Simple Mail Transfer Protocol): TCP Port 25 (or 587/465). Push protocol used to transfer mail from sender to mail server, and between mail servers.
-       - POP3 (Post Office Protocol v3): TCP Port 110 (or 995). Pull protocol; downloads mail from server to client.
-       - IMAP (Internet Message Access Protocol): TCP Port 143 (or 993). Pull protocol; synchronizes email across multiple devices while keeping mail stored on server.
-     * DHCP (Dynamic Host Configuration Protocol): Operates over UDP Ports 67 (Server) and 68 (Client). Dynamically assigns IP addresses, subnet masks, default gateway, and DNS servers. Follows DORA process: Discover -> Offer -> Request -> Acknowledge.
-     * HTTP & Web: HTTP operates over TCP Port 80 (stateless protocol). HTTPS operates over TCP Port 443 with TLS/SSL encryption.
-     * Remote Access: Telnet (TCP Port 23, insecure plain text) vs SSH (TCP Port 22, secure encrypted terminal).
-   - Transport Layer Protocols:
-     * TCP (Transmission Control Protocol): Connection-oriented, reliable, byte-stream, in-order delivery. Implements 3-Way Handshake (SYN -> SYN-ACK -> ACK), Flow Control (Sliding Window), Congestion Control, and error recovery via ACKs/Retransmission.
-     * UDP (User Datagram Protocol): Connectionless, unreliable, best-effort delivery, datagram-oriented. Minimal header (8 bytes vs TCP 20 bytes), low overhead, ideal for real-time traffic (DNS, TFTP, VoIP, video streaming, online gaming).
-   - Network Architecture & Addressing:
-     * OSI 7-Layer Model: Physical (1) -> Data Link (2) -> Network (3) -> Transport (4) -> Session (5) -> Presentation (6) -> Application (7).
-     * TCP/IP Model: Network Access -> Internet (IP, ICMP, ARP) -> Transport (TCP, UDP) -> Application (HTTP, FTP, DNS, SMTP).
-     * IP Addressing: Class A (1-126, default /8), Class B (128-191, default /16), Class C (192-223, default /24), Class D (224-239, Multicast), Class E (240-255, Experimental). Loopback: 127.0.0.1. Private IP ranges: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16.
-     * Address Resolution: ARP resolves logical IP addresses to physical MAC addresses. ICMP handles network diagnostic error messages (ping, traceroute).
-   - Network Layer, Internetworking & Connecting Devices (Module 4):
-     * Connecting Devices by OSI Layer (Tanenbaum 5.5.1):
-       - Physical Layer (Layer 1): Repeaters & Hubs. Regenerate and amplify electrical or optical signals at the bit level; do not examine frames or packets.
-       - Data Link Layer (Layer 2): Bridges & Switches. Filter and forward frames based on physical MAC addresses; break up collision domains.
-       - Network Layer (Layer 3): Routers. Route packets between different/heterogeneous networks based on logical IP addresses; break up broadcast domains.
-       - Transport Layer (Layer 4): Transport Gateways. Connect systems using different connection-oriented or connectionless transport protocols.
-       - Application Layer (Layer 7): Application Gateways. Protocol converters translating between different application protocols and data formats (e.g. mail gateways translating between different formats).
-     * Congestion Control Policies (Tanenbaum 5.3):
-       - Traffic-aware routing, admission control (virtual circuits refuse new connections when congested).
-       - Leaky Bucket: Smooths traffic bursts into a constant, uniform output rate (rigid rate limiting).
-       - Token Bucket: Allows accumulating tokens during idle periods, permitting controlled traffic bursts up to bucket capacity.
-       - Load Shedding: When router buffers overflow, router proactively discards/drops packets (wine policy drops old packets, milk policy drops new packets).
-       - Jitter Control: Regulates packet delay variation for real-time streaming audio/video.
-     * Internetworking & Routing (Tanenbaum 5.5):
-       - Tunneling: Encapsulating a packet of one protocol inside the payload/data field of another protocol to traverse an intermediate or foreign network.
-       - Packet Fragmentation: Occurs when an IP packet exceeds the Maximum Transmission Unit (MTU) of an intermediate link. In IPv4, both hosts and routers fragment packets; in IPv6, routers do NOT fragment—only the source host fragments using Path MTU Discovery.
-       - IPv4 Header: 20-60 bytes. Identification, Flags (DF=Don't Fragment, MF=More Fragments), Fragment Offset (measured in 8-byte blocks / 64-bit units), TTL (Time to Live, decremented at each hop to prevent routing loops), Protocol (6=TCP, 17=UDP, 1=ICMP).
-       - IPv6 Header: Fixed 40 bytes base header. 128-bit addresses (hexadecimal notation, :: zero compression allowed once). Fields: Version (6), Traffic Class, Flow Label, Payload Length, Next Header (chained extension headers), Hop Limit (replaces IPv4 TTL).`;
-  } else {
-    subjectHeader = `Course Subject: ${courseContext || 'Computer Science / BCA University Curriculum'}`;
-    textbookAuthority = `standard accredited university computer science curriculum textbooks and definitions`;
-    domainRules = `   - Core Academic Rigor: Apply foundational computer science definitions, formal specification rules, and first-principles logic.`;
+  const headers = [];
+  const authorities = [];
+  const sections = [];
+
+  // 1. Java / OOP (CSIT120) — topic-filtered to keep prompts lean (~1.5K-2.5K chars instead of 10K+ TPM-busting walls)
+  const isJavaDomain = /java|csit120|object\s*oriented|oop|procedure\s*oriented|\bpop\b|class.*object|inheritance|polymorphism|encapsulation|jvm|bytecode|package|exception|throwable|try\b|catch\b|finally\b|throws?\b|runtimeexception|interfaces?|constructor|wrapper|command\s*line|autoboxing|unboxing|finalize|stringbuilder|stringbuffer|borderlayout|flowlayout|gridlayout|applet|awt|swing/i.test(combinedContext);
+  if (isJavaDomain) {
+    headers.push(courseContext || 'Object Oriented Programming Using Java (CSIT120) - Semester III');
+    authorities.push('Herbert Schildt ("Java: The Complete Reference") and E. Balagurusamy ("Programming with Java")');
+    sections.push(`   - Java OOP Core (CSIT120):
+     * POP vs OOP: POP uses Top-down approach with free global data; OOP uses Bottom-up approach with Encapsulation (data hiding in classes), Inheritance (reusability; single class extends, multiple interfaces implements), and Polymorphism (overloading = compile-time, overriding = runtime).
+     * JVM & Constructors: javac compiles .java -> Bytecode (.class) executed by JVM (WORA). Constructors have exact class name, NO return type (not even void), and cannot be static/final/abstract/inherited.`);
+
+    const javaSubModules = [
+      {
+        test: /switch|loop|do-while|while|for\b|array|length|break|continue|indexoutofbounds/i,
+        body: `   - Arrays & Control Flow: switch supports byte/short/char/int/String/enum (NOT float/double/boolean/long). do-while is exit-controlled (runs >= 1 time). array.length is a field; bad index throws ArrayIndexOutOfBoundsException.`
+      },
+      {
+        test: /package|classpath|import|java\.lang|java\.util|private|protected|access\s*specifier/i,
+        body: `   - Packages & Access: 2 types (Built-in, User-defined via 'package' as first non-comment statement). java.lang is auto-imported. CLASSPATH locates user classes. Access: private (class), default (package), protected (package + subclasses), public (everywhere).`
+      },
+      {
+        test: /exception|throwable|try\b|catch\b|finally|throw\b|throws\b|checked|unchecked|ioexception|sqlexception|runtimeexception|arithmeticexception|nullpointer|classnotfound|outofmemory/i,
+        body: `   - Exception Handling: java.lang.Throwable -> Exception & Error. Checked exceptions (compile-time, must handle/declare 'throws'): IOException, SQLException, ClassNotFoundException. Unchecked (subclasses of RuntimeException): ArithmeticException, NullPointerException, ArrayIndexOutOfBoundsException. Order catch blocks from subclass to superclass.`
+      },
+      {
+        test: /constructor|super\b|this\b|garbage|finalize|wrapper|autoboxing|unboxing|parseint|valueof|command\s*line|args/i,
+        body: `   - Wrappers, Constructors & CLA: super()/this() must be first statement in constructor. Numeric wrappers inherit java.lang.Number; autoboxing wraps primitives, parseInt returns int, valueOf returns Integer. main(String[] args): args[0] is FIRST user argument (not program name); args.length is 0 if empty.`
+      },
+      {
+        test: /interface|implements|abstract|final\b|default\s*method|static\s*method|marker|functional|serializable|cloneable|weak.*privilege/i,
+        body: `   - Interfaces & Abstract Rules: Interfaces CANNOT be instantiated ('new I()' = compile error). Fields are implicitly 'public static final' (unreassignable constants). Implemented pre-Java-8 methods MUST be 'public' (omitting public = compile-time error attempting to assign weaker access privileges). Java 8+ interface 'static' methods CANNOT be called via object reference ('obj.staticMethod()' = compile error; use InterfaceName.staticMethod()). Marker interfaces (Serializable, Cloneable) have 0 methods.`
+      },
+      {
+        test: /thread|runnable|synchronized|sleep|wait|notify|yield|join|daemon|priority|monitor|multithread/i,
+        body: `   - Multithreading: Thread.start() spawns OS thread; calling .run() runs synchronously in caller thread! Thread.sleep() pauses WITHOUT releasing monitor lock; Object.wait()/notify()/notifyAll() are methods of java.lang.Object (not Thread), require synchronized context, and wait() RELEASES the monitor lock. Priority range 1..10 (default 5). setDaemon(true) must precede start(); daemon threads do NOT keep JVM alive.`
+      },
+      {
+        test: /string|stringbuffer|stringbuilder|immutable|pool|equals|awt|frame|panel|applet|layout|borderlayout|flowlayout|gridlayout|event|listener|adapter/i,
+        body: `   - Strings & AWT Layouts: String is immutable (String Constant Pool; == compares references, .equals() compares content). StringBuffer is synchronized/thread-safe; StringBuilder is non-synchronized & faster. AWT Default Layouts: Frame/Window -> BorderLayout; Panel/Applet -> FlowLayout; GridLayout -> equal rectangular grid. Adapters (MouseAdapter, WindowAdapter) provide empty listener defaults.`
+      }
+    ];
+    let matchedJavaSub = false;
+    for (const mod of javaSubModules) {
+      if (mod.test.test(questionSpecificText)) {
+        sections.push(mod.body);
+        matchedJavaSub = true;
+      }
+    }
+    if (!matchedJavaSub) {
+      sections.push(`   - Java Quick Reference: private/default/protected/public access; Checked (IOException/SQLException) vs Unchecked (RuntimeException); Interface methods are public & fields public static final; Thread.start() vs wait() on Object; String immutable, StringBuffer synchronized, StringBuilder unsynchronized; Frame=BorderLayout, Panel/Applet=FlowLayout.`);
+    }
   }
 
-  return { subjectHeader, textbookAuthority, domainRules };
+  // 2. Green Computing (CSE433)
+  if (/green\s*computing|cse433|green\s*it|carbon|sits\b|murugesan|unhelkar|rohs|weee|epeat|iso\s*140|iso\s*500|kyoto|paris|biomimicry|ecodesign|gscm/i.test(combinedContext)) {
+    headers.push(courseContext || 'Green Computing (CSE433)');
+    authorities.push('San Murugesan & G.R. Gangadharan ("Harnessing Green IT") and Bhuvan Unhelkar ("Green IT Strategies and Applications")');
+    sections.push(`   - Green Compliance & Protocols: ISO 14000/14001 (EMS Environmental Management Systems), ISO 14064 (GHG quantification and reporting), ISO 14040/14048 (LCA data documentation), ISO 50001 (Energy Management), RoHS (Lead, Mercury, Cadmium, Hexavalent Chromium, PBB, PBDE), WEEE, EPEAT (Bronze, Silver, Gold), Energy Star (EPA/DOE), Basel Convention / Basel Action Network (BAN).
+   - Emergent Carbon Issues: Scope 1 (direct/owned), Scope 2 (purchased electricity), Scope 3 (supply chain, employee travel, value chain), The Natural Step (Laws of Thermodynamics), Cap-and-Trade / Carbon Trading, Carbon offsets.
+   - Ecodesign & SITS: Design for Environment (DfE), Biomimicry (Janine Benyus, waste equals food), SITS (Sustainable IT Services), Greening OF IT vs Greening BY IT, GSCM, Trade-off Analysis, Extended Producer Responsibility (EPR).`);
+  }
+
+  // 3. Data Structures & Algorithms
+  if (/data\s*structure|algorithm|dsa|stack|queue|linked\s*list|binary\s*tree|graph|sorting/i.test(combinedContext)) {
+    headers.push(courseContext || 'Data Structures and Algorithms');
+    authorities.push('Seymour Lipschutz ("Data Structures") and Cormen et al. ("Introduction to Algorithms")');
+    sections.push(`   - DSA Core: Stack is LIFO (push/pop); Queue is FIFO (enqueue/dequeue). Arrays/Linked Lists/Stacks/Queues are Linear; Trees/Graphs are Non-linear. Inorder (L-R-R), Preorder (Root-L-R), Postorder (L-R-Root). Big-O asymptotic analysis.`);
+  }
+
+  // 4. DBMS
+  if (/dbms|database|sql|relational|normalization|acid/i.test(combinedContext)) {
+    headers.push(courseContext || 'Database Management Systems (DBMS)');
+    authorities.push('Silberschatz, Korth & Sudarshan ("Database System Concepts")');
+    sections.push(`   - DBMS Core: Relations (tables), Tuples (rows), Attributes (columns). 1NF (atomic values), 2NF (no partial dependency), 3NF (no transitive dependency), BCNF. ACID: Atomicity, Consistency, Isolation, Durability.`);
+  }
+
+  // 5. Computer Networks (CSIT127) — additive so cross-domain Java + Network questions get exact ports & protocols!
+  if (/network|csit127|transport\s*layer|application\s*layer|ftp\b|smtp|dns\b|dhcp|tftp|http\b|https|telnet|ssh\b|tcp\b|udp\b|osi\b|ip\s*address|subnet|pop3|imap|arp|icmp|router|switch|hub|bridge|gateway|congestion|leaky\s*bucket|token\s*bucket|tunneling|fragmentation|ipv4|ipv6|mtu/i.test(combinedContext)) {
+    headers.push(courseContext || 'Network Basics (CSIT127) - Semester III');
+    authorities.push('Andrew S. Tanenbaum ("Computer Networks"), Forouzan, and Kurose & Ross');
+    sections.push(`   - Networking Core & Ports:
+     * Ports: FTP (TCP 21 Control + TCP 20 Data; bidirectional get/put; dual connections), TFTP (UDP 69, connectionless), SMTP (TCP 25/587/465, push), POP3 (TCP 110), IMAP (TCP 143), DNS (UDP/TCP 53), DHCP (UDP 67/68, DORA), HTTP (TCP 80, stateless), HTTPS (TCP 443), SSH (TCP 22), Telnet (TCP 23).
+     * TCP vs UDP: TCP is connection-oriented/reliable (3-way handshake, 20B min header, sliding window); UDP is connectionless/low-overhead (8B header). OSI 7 Layers: Physical(1)->Data Link(2)->Network(3)->Transport(4)->Session(5)->Presentation(6)->Application(7).`);
+
+    if (/router|switch|hub|bridge|repeater|gateway|congestion|leaky\s*bucket|token\s*bucket|load\s*shedding|jitter|tunneling|fragment|mtu|ipv4|ipv6|ttl|arp|icmp|class\s*[a-e]/i.test(questionSpecificText)) {
+      sections.push(`   - Network Devices & IP Layer: L1 Repeaters/Hubs (bits), L2 Bridges/Switches (MAC frames), L3 Routers (IP packets), L4/L7 Gateways. IPv4 20-60B (host+router fragment; 8-byte offset units; TTL); IPv6 40B fixed / 128-bit (only source host fragments). Leaky Bucket = smooth constant rate; Token Bucket = allows bursts; Load Shedding = wine drops old, milk drops new; Tunneling = encapsulating one protocol in another.`);
+    }
+  }
+
+  if (sections.length === 0) {
+    return {
+      subjectHeader: `Course Subject: ${courseContext || 'Computer Science / BCA University Curriculum'}`,
+      textbookAuthority: 'standard accredited university computer science curriculum textbooks and definitions',
+      domainRules: `   - Core Academic Rigor: Apply foundational computer science definitions, formal specification rules, and first-principles logic.`
+    };
+  }
+
+  const uniqueHeaders = Array.from(new Set(headers.filter(Boolean)));
+  const uniqueAuth = Array.from(new Set(authorities.filter(Boolean)));
+  return {
+    subjectHeader: `Course Subject: ${uniqueHeaders.join(' | ')}`,
+    textbookAuthority: `standard accredited university textbooks (Specifically: ${uniqueAuth.join('; ')})`,
+    domainRules: sections.join('\n')
+  };
 }
 
 function buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, userConfig = {}) {
@@ -870,10 +829,10 @@ Return strictly valid JSON with keys: "selectedKey", "alternateKey", "reasoning"
    - "confidence": numeric value between 0.0 and 1.0`;
   } else if (question && question.questionType === 'select' && Array.isArray(question.selectControls)) {
     const controlsDesc = question.selectControls.map(sc =>
-      `Row ${sc.index}: choices = [${sc.choices.map(c => `${c.value}="${c.text}"`).join(', ')}]`
+      `Row ${sc.index}${sc.prompt ? ` ("${sc.prompt}")` : ''}: choices = [${sc.choices.map(c => `"${c.text}" (value="${c.value}")`).join(', ')}]`
     ).join('\n');
-    responseSchema = `5. Response Format: This is a dropdown matching question:\n${controlsDesc}\nReturn strictly valid JSON:
-   - "selectedMatches": object mapping row index (e.g. "0", "1") to chosen option value or exact choice text
+    responseSchema = `5. Response Format: This is a dropdown matching question. Match EACH row prompt carefully to its exact choice:\n${controlsDesc}\nReturn strictly valid JSON:
+   - "selectedMatches": object mapping row index ("0", "1", ...) to the EXACT choice text string (preferred, e.g. "BorderLayout", "69") or exact option value string
    - "reasoning": 1-2 sentence concise explanation
    - "confidence": numeric value between 0.0 and 1.0`;
   } else if (question && question.isMultipleChoice) {
@@ -901,7 +860,7 @@ INSTRUCTIONS:
    - PASS 2: RUNTIME EXCEPTION AUDIT: Check for NullPointerException, ArithmeticException (/ by zero), or ArrayIndexOutOfBoundsException.
    - PASS 3: EXECUTION TRACE: Only if Pass 1 & Pass 2 are clean, trace code execution to determine output.
 3. Negative Constraints: If the question asks for 'NOT', 'EXCEPT', 'FALSE', or 'INCORRECT', select the single statement that is factually invalid.
-4. Composite Options: If choices include 'Both', 'All of the above', 'None of the above', or combinations like 'Both C & E', select the composite option if all constituent statements are factually verified!
+4. Composite Options (CRITICAL): If the question asks "Which TWO..." or choices include 'Both', 'All of the above', 'None of the above', or combinations like 'Both C & E', verify EACH individual choice first. Never return just one single choice (e.g. 'c') when a composite option (e.g. 'Both C & E') captures all verified statements!
 ${responseSchema}`;
 }
 
@@ -910,7 +869,7 @@ function getProviderSlots(userConfig = {}) {
     { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 8000 },
     { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: userConfig.cerebrasApiKey || '', timeoutMs: 5000 },
     { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 4500 },
-    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 6000 },
+    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 7500 },
     { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB), timeoutMs: 4500 }
   ].filter(slot => Boolean(slot.apiKey));
 }
@@ -935,20 +894,26 @@ async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagno
     : slots;
 
   for (const slot of ordered) {
-    for (const modelName of slot.models) {
+    const slotModels = (exclusions.length >= 2 && (slot.provider === 'nvidia' || slot.provider === 'gemini-lite'))
+      ? slot.models.slice(0, 1)
+      : slot.models;
+    for (const modelName of slotModels) {
       if (Date.now() >= deadlineTs) {
         diagnostics.push('budget_deadline_reached');
         return null;
       }
       if (excludedModelPairs.has(`${slot.provider}:${modelName}`)) continue;
       const remainingMs = Math.max(1500, deadlineTs - Date.now());
+      const perAttemptCap = (exclusions.length >= 2 && (slot.provider === 'nvidia' || slot.provider === 'gemini-lite'))
+        ? 3800
+        : slot.timeoutMs;
       const res = await invokeRawJsonCall({
         provider: slot.provider,
         modelName,
         systemPrompt,
         userPrompt,
         apiKey: slot.apiKey,
-        timeoutMs: Math.min(slot.timeoutMs, remainingMs),
+        timeoutMs: Math.min(perAttemptCap, remainingMs),
         diagnostics
       });
       if (res && res.parsed) {
@@ -960,7 +925,7 @@ async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagno
 }
 
 async function executeBackgroundAiSolve(question, courseContext, userConfig = {}) {
-  const deadlineTs = Date.now() + 24000;
+  const deadlineTs = Date.now() + 28000;
   const options = Array.isArray(question.options) ? question.options : [];
   const excludedTexts = Array.isArray(userConfig.excludedOptionTexts) ? userConfig.excludedOptionTexts : [];
 
@@ -1035,31 +1000,220 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     };
   }
 
-  // Stage 2: Cross-Family Adversarial Auditor AI Review (grounded in syllabus rules + lecture KB!)
+  // Stage 2: Cross-Family Adversarial Auditor AI Review (grounded in syllabus rules + lecture KB across MCQ, Multi-Select, Dropdown Matching & Short-Answer!)
+  const lectureSection = userConfig.lectureDigest ? `Lecture Material Excerpt:\n${userConfig.lectureDigest}\n\n` : '';
+  const syllabusSection = domainRules ? `Syllabus & Mental Compiler Rules (Ground Truth):\n${domainRules}\n\n` : '';
+  const excludedNote = excludedTexts.length > 0 ? `Empirically Disproven Options (MUST NOT BE PICKED): ${excludedTexts.join(' | ')}\n` : '';
+
+  function resolveSelectChoiceText(sc, rawVal) {
+    if (!sc || !Array.isArray(sc.choices) || rawVal === undefined || rawVal === null || rawVal === '') return '';
+    const needle = String(rawVal).toLowerCase().trim();
+    const byVal = sc.choices.find(c => String(c.value).toLowerCase().trim() === needle);
+    const byTxt = sc.choices.find(c => (c.text || '').toLowerCase().trim() === needle);
+    const opt = byTxt || byVal;
+    return opt ? String(opt.text || opt.value).trim() : String(rawVal).trim();
+  }
+
+  function canonicalSelectSig(matchesObj, selectControls = []) {
+    if (!matchesObj || typeof matchesObj !== 'object') return '';
+    return selectControls.map(sc => {
+      const raw = matchesObj[String(sc.index)] !== undefined ? matchesObj[String(sc.index)] : matchesObj[sc.name];
+      return `${sc.index}:${resolveSelectChoiceText(sc, raw).toLowerCase()}`;
+    }).join('|');
+  }
+
+  if (question.questionType === 'select' && Array.isArray(question.selectControls) && question.selectControls.length > 0 && scholarRaw && Date.now() + 1800 < deadlineTs) {
+    const controlsDesc = question.selectControls.map(sc =>
+      `Row ${sc.index}${sc.prompt ? ` ("${sc.prompt}")` : ''}: choices = [${sc.choices.map(c => `"${c.text}" (value="${c.value}")`).join(', ')}]`
+    ).join('\n');
+    const scholarMatchSummary = question.selectControls.map(sc => {
+      const raw = (primary.selectedMatches || {})[String(sc.index)];
+      return `Row ${sc.index} ("${sc.prompt || ''}") -> "${resolveSelectChoiceText(sc, raw) || raw || '?'}"`;
+    }).join('; ');
+
+    const selectAuditPrompt = `${lectureSection}${syllabusSection}Question: ${question.questionText}
+Rows & Choices:
+${controlsDesc}
+
+Candidate Matches by Scholar: ${scholarMatchSummary}
+Scholar Reasoning: "${primary.reasoning}"
+
+Your Role (Agent 3 — Adversarial Exam Auditor):
+Verify EVERY row independently using the Syllabus Ground Truth and Lecture Excerpt above. Pay special attention to ports (e.g. FTP=21 vs TFTP=69 vs SMTP=25), AWT layouts (Frame=BorderLayout vs Panel/Applet=FlowLayout), and exact distinctions.
+Return strictly valid JSON:
+{"verdict": "approve" or "challenge", "selectedMatches": {"0": "<exact choice text or value>", ...}, "critique": "<1 concise sentence>", "confidence": 0.98}`;
+
+    const auditorRaw = await runFirstAvailableProvider(
+      slots,
+      'You are Agent 3 (Adversarial Exam Auditor). Independently verify every dropdown match against Syllabus Ground Truth. Return strictly valid JSON.',
+      selectAuditPrompt,
+      diagnostics,
+      [{ provider: scholarRaw.provider, modelName: scholarRaw.modelName }],
+      deadlineTs
+    );
+
+    if (auditorRaw && auditorRaw.parsed) {
+      const aParsed = auditorRaw.parsed;
+      const aMatches = aParsed.selectedMatches && typeof aParsed.selectedMatches === 'object' ? aParsed.selectedMatches : null;
+      const scholarSig = canonicalSelectSig(primary.selectedMatches, question.selectControls);
+      const auditorSig = aMatches ? canonicalSelectSig(aMatches, question.selectControls) : scholarSig;
+      const explicitChallenge = String(aParsed.verdict || '').toLowerCase() === 'challenge';
+
+      if (auditorSig === scholarSig && !explicitChallenge) {
+        primary.confidence = Math.max(primary.confidence, 0.99);
+        primary.councilOutcome = 'consensus';
+        primary.auditorCritique = aParsed.critique || 'All dropdown rows verified independently by Adversarial Auditor.';
+        primary.engine = `AI Council (${scholarRaw.provider} + ${auditorRaw.provider})`;
+      } else if (aMatches && auditorSig !== scholarSig) {
+        const auditorMatchSummary = question.selectControls.map(sc => {
+          const raw = aMatches[String(sc.index)] !== undefined ? aMatches[String(sc.index)] : aMatches[sc.name];
+          return `Row ${sc.index} ("${sc.prompt || ''}") -> "${resolveSelectChoiceText(sc, raw) || raw || '?'}"`;
+        }).join('; ');
+        const critiqueText = aParsed.critique || aParsed.reasoning || 'Auditor challenged one or more dropdown row matches.';
+
+        const selectArbiterPrompt = `${lectureSection}${syllabusSection}Question: ${question.questionText}
+Rows & Choices:
+${controlsDesc}
+
+Debate Case A (Scholar): ${scholarMatchSummary}
+Reasoning: ${primary.reasoning}
+
+Debate Case B (Auditor): ${auditorMatchSummary}
+Critique: ${critiqueText}
+
+As independent Supreme Arbiter, judge Case A vs Case B row-by-row strictly using Syllabus Rules above and Computer Science/Networking ground truth.
+Return strictly valid JSON: {"selectedMatches": {"0": "<exact choice text or value>", ...}, "reasoning": "<concise final verdict>", "confidence": 0.99}`;
+
+        const arbiterRaw = await runFirstAvailableProvider(
+          slots,
+          'You are the independent Supreme Academic Arbiter judging a dropdown-matching dispute. Return strictly valid JSON.',
+          selectArbiterPrompt,
+          diagnostics,
+          [
+            { provider: scholarRaw.provider, modelName: scholarRaw.modelName },
+            { provider: auditorRaw.provider, modelName: auditorRaw.modelName }
+          ],
+          deadlineTs
+        );
+
+        if (arbiterRaw && arbiterRaw.parsed && arbiterRaw.parsed.selectedMatches && typeof arbiterRaw.parsed.selectedMatches === 'object') {
+          primary.selectedMatches = arbiterRaw.parsed.selectedMatches;
+          primary.reasoning = arbiterRaw.parsed.reasoning || critiqueText;
+          primary.confidence = typeof arbiterRaw.parsed.confidence === 'number' ? arbiterRaw.parsed.confidence : 0.99;
+          primary.councilOutcome = 'arbiter';
+          primary.auditorCritique = critiqueText;
+          primary.engine = `AI Arbiter (${arbiterRaw.provider})`;
+        } else {
+          primary.councilOutcome = 'split-keep-primary';
+          primary.auditorCritique = critiqueText;
+        }
+      } else {
+        primary.councilOutcome = 'auditor-note';
+        primary.auditorCritique = aParsed.critique || 'Auditor reviewed dropdown matches.';
+      }
+    }
+  } else if (question.questionType === 'text' && scholarRaw && Date.now() + 1800 < deadlineTs) {
+    const textAuditPrompt = `${lectureSection}${syllabusSection}Question: ${question.questionText}
+
+Candidate Short Answer by Scholar: "${primary.selectedKey}"
+Scholar Reasoning: "${primary.reasoning}"
+
+Your Role (Agent 3 — Adversarial Exam Auditor): Verify Scholar's exact value/text answer strictly against Syllabus Rules and Lecture Excerpt.
+Return strictly valid JSON:
+{"verdict": "approve" or "challenge", "selectedKey": "<exact short answer>", "critique": "<1 concise sentence>", "confidence": 0.98}`;
+
+    const auditorRaw = await runFirstAvailableProvider(
+      slots,
+      'You are Agent 3 (Adversarial Exam Auditor). Verify the short-answer value rigorously. Return strictly valid JSON.',
+      textAuditPrompt,
+      diagnostics,
+      [{ provider: scholarRaw.provider, modelName: scholarRaw.modelName }],
+      deadlineTs
+    );
+
+    if (auditorRaw && auditorRaw.parsed && auditorRaw.parsed.selectedKey) {
+      const aParsed = auditorRaw.parsed;
+      const aText = String(aParsed.selectedKey).trim();
+      const sText = String(primary.selectedKey).trim();
+      const explicitChallenge = String(aParsed.verdict || '').toLowerCase() === 'challenge';
+
+      if (aText.toLowerCase() === sText.toLowerCase() && !explicitChallenge) {
+        primary.confidence = Math.max(primary.confidence, 0.99);
+        primary.councilOutcome = 'consensus';
+        primary.auditorCritique = aParsed.critique || 'Short answer verified independently.';
+        primary.engine = `AI Council (${scholarRaw.provider} + ${auditorRaw.provider})`;
+      } else if (aText && aText.toLowerCase() !== sText.toLowerCase()) {
+        const critiqueText = aParsed.critique || aParsed.reasoning || `Auditor favored "${aText}".`;
+        const textArbiterPrompt = `${lectureSection}${syllabusSection}Question: ${question.questionText}
+
+Debate Case A: "${sText}" (${primary.reasoning})
+Debate Case B: "${aText}" (${critiqueText})
+
+Return strictly valid JSON: {"winnerKey": "<exact winning short answer>", "reasoning": "<concise verdict>", "confidence": 0.99}`;
+
+        const arbiterRaw = await runFirstAvailableProvider(
+          slots,
+          'You are the independent Supreme Academic Arbiter judging a short-answer dispute. Return strictly valid JSON.',
+          textArbiterPrompt,
+          diagnostics,
+          [
+            { provider: scholarRaw.provider, modelName: scholarRaw.modelName },
+            { provider: auditorRaw.provider, modelName: auditorRaw.modelName }
+          ],
+          deadlineTs
+        );
+
+        if (arbiterRaw && arbiterRaw.parsed && (arbiterRaw.parsed.winnerKey || arbiterRaw.parsed.selectedKey)) {
+          primary.selectedKey = String(arbiterRaw.parsed.winnerKey || arbiterRaw.parsed.selectedKey).trim();
+          primary.reasoning = arbiterRaw.parsed.reasoning || critiqueText;
+          primary.confidence = typeof arbiterRaw.parsed.confidence === 'number' ? arbiterRaw.parsed.confidence : 0.99;
+          primary.councilOutcome = 'arbiter';
+          primary.auditorCritique = critiqueText;
+          primary.engine = `AI Arbiter (${arbiterRaw.provider})`;
+        } else {
+          primary.councilOutcome = 'split-keep-primary';
+          primary.auditorCritique = critiqueText;
+        }
+      }
+    }
+  }
+
   const isMCQ = question.questionType !== 'text' && question.questionType !== 'select' && options.length > 0;
   if (isMCQ && scholarRaw && Date.now() + 1800 < deadlineTs) {
+    const isMulti = Boolean(question.isMultipleChoice);
     const chosenOpt = options.find(o => o.key.toLowerCase() === primary.selectedKey);
-    const lectureSection = userConfig.lectureDigest ? `Lecture Material Excerpt:\n${userConfig.lectureDigest}\n\n` : '';
-    const syllabusSection = domainRules ? `Syllabus & Mental Compiler Rules (Ground Truth):\n${domainRules}\n\n` : '';
-    const excludedNote = excludedTexts.length > 0 ? `Empirically Disproven Options (MUST NOT BE PICKED): ${excludedTexts.join(' | ')}\n` : '';
+    const primaryKeysList = (isMulti && Array.isArray(primary.selectedKeys) && primary.selectedKeys.length > 0)
+      ? Array.from(new Set(primary.selectedKeys.map(k => String(k).toLowerCase().trim()))).sort()
+      : [primary.selectedKey];
+    const primarySig = primaryKeysList.join('+');
+    const chosenDisplay = isMulti
+      ? primaryKeysList.map(k => {
+          const o = options.find(opt => opt.key.toLowerCase() === k);
+          return `(${k}) ${o ? o.cleanText : ''}`;
+        }).join(', ')
+      : `(${primary.selectedKey}) ${chosenOpt ? chosenOpt.cleanText : ''}`;
+
+    const auditFormat = isMulti
+      ? `{"verdict": "approve" or "challenge", "selectedKeys": ["a", "c"], "selectedKey": "a", "critique": "<1 concise sentence>", "confidence": 0.98}`
+      : `{"verdict": "approve" or "challenge", "selectedKey": "<key if approve or strictly better key if challenge>", "critique": "<1 concise sentence>", "confidence": 0.98}`;
 
     const auditPrompt = `${lectureSection}${syllabusSection}${excludedNote}Question: ${question.questionText}
 Options:
 ${optionsStr}
 
-Candidate Answer by Scholar: (${primary.selectedKey}) ${chosenOpt ? chosenOpt.cleanText : ''}
+Candidate Answer by Scholar: ${chosenDisplay}
 Scholar Reasoning: "${primary.reasoning}"
 
 Your Role (Agent 3 — Adversarial Devil's Advocate):
 Critically verify Scholar's choice against Syllabus Ground Truth and Lecture Excerpt. Check:
 1. Does the Question contain a negative trap (NOT / EXCEPT / FALSE / INCORRECT) that Scholar inverted?
 2. Is there a Java compiler error (new Interface(), static interface call via object reference, non-public method implementation)?
-3. Are TWO options actually true so a composite option ('Both', 'All of the above', 'Both C & E') beats a single option?
+3. Are TWO options actually true so a composite option ('Both', 'All of the above', 'Both C & E') beats a single option — or if multiple checkboxes apply, are ALL valid options listed in selectedKeys?
 4. Does Lecture Excerpt or Syllabus Ground Truth contradict Scholar?
 5. Is the chosen option in the Disproven list?
 
 Return strictly valid JSON:
-{"verdict": "approve" or "challenge", "selectedKey": "<key if approve or strictly better key if challenge>", "critique": "<1 concise sentence>", "confidence": 0.98}`;
+${auditFormat}`;
 
     const auditorRaw = await runFirstAvailableProvider(
       slots,
@@ -1073,35 +1227,51 @@ Return strictly valid JSON:
     if (auditorRaw && auditorRaw.parsed) {
       const aParsed = auditorRaw.parsed;
       const auditorKey = extractOptionLetter(aParsed.selectedKey, options);
-      const auditorOpt = options.find(o => o.key.toLowerCase() === auditorKey);
-      const auditorPickValid = Boolean(auditorOpt && !isOptionTextExcluded(auditorOpt.cleanText, excludedTexts));
+      const auditorKeysList = (isMulti && Array.isArray(aParsed.selectedKeys) && aParsed.selectedKeys.length > 0)
+        ? Array.from(new Set(aParsed.selectedKeys.map(k => extractOptionLetter(k, options)).filter(Boolean))).sort()
+        : [auditorKey];
+      const auditorSig = auditorKeysList.join('+');
+      const auditorOpt = options.find(o => o.key.toLowerCase() === auditorKeysList[0]);
+      const auditorPickValid = auditorKeysList.every(ak => {
+        const o = options.find(opt => opt.key.toLowerCase() === ak);
+        return Boolean(o && !isOptionTextExcluded(o.cleanText, excludedTexts));
+      });
       const explicitChallenge = String(aParsed.verdict || '').toLowerCase() === 'challenge';
       const auditorAgreed = aParsed.verdict
-        ? (!explicitChallenge && auditorKey === primary.selectedKey)
-        : (auditorKey === primary.selectedKey);
+        ? (!explicitChallenge && auditorSig === primarySig)
+        : (auditorSig === primarySig);
 
       if (auditorAgreed) {
         primary.confidence = Math.max(primary.confidence, 0.99);
         primary.councilOutcome = 'consensus';
         primary.auditorCritique = aParsed.critique || 'Verified independently by Adversarial Auditor.';
         primary.engine = `AI Council (${scholarRaw.provider} + ${auditorRaw.provider})`;
-      } else if (auditorPickValid && auditorKey !== primary.selectedKey) {
+      } else if (auditorPickValid && auditorSig !== primarySig) {
         primary.alternateKey = auditorKey;
-        const critiqueText = aParsed.critique || aParsed.reasoning || `Auditor favored (${auditorKey}).`;
+        const critiqueText = aParsed.critique || aParsed.reasoning || `Auditor favored (${auditorSig}).`;
+        const auditorDisplay = isMulti
+          ? auditorKeysList.map(k => {
+              const o = options.find(opt => opt.key.toLowerCase() === k);
+              return `(${k}) ${o ? o.cleanText : ''}`;
+            }).join(', ')
+          : `(${auditorKey}) "${auditorOpt ? auditorOpt.cleanText : ''}"`;
+        const arbiterSchema = isMulti
+          ? `{"winnerKeys": ["a", "c"], "winnerKey": "${auditorKey}", "reasoning": "<concise final verdict>", "confidence": 0.99}`
+          : `{"winnerKey": "${primary.selectedKey}" or "${auditorKey}", "reasoning": "<concise final verdict>", "confidence": 0.99}`;
 
         // Stage 3: Supreme Arbiter Side-by-Side Debate Judge (Excludes BOTH Scholar & Auditor so a neutral 3rd model decides!)
         const arbiterPrompt = `${lectureSection}${syllabusSection}Question: ${question.questionText}
 Options:
 ${optionsStr}
 
-Debate Case A — Option (${primary.selectedKey}) "${chosenOpt ? chosenOpt.cleanText : ''}":
+Debate Case A — ${chosenDisplay}:
 ${primary.reasoning}
 
-Debate Case B — Option (${auditorKey}) "${auditorOpt ? auditorOpt.cleanText : ''}":
+Debate Case B — ${auditorDisplay}:
 ${critiqueText}
 
 As independent Supreme Arbiter, judge Case A vs Case B strictly by the Syllabus Rules above, negative constraints, and Lecture Material Excerpt.
-Return strictly valid JSON: {"winnerKey": "${primary.selectedKey}" or "${auditorKey}", "reasoning": "<concise final verdict>", "confidence": 0.99}`;
+Return strictly valid JSON: ${arbiterSchema}`;
 
         const arbiterRaw = await runFirstAvailableProvider(
           slots,
@@ -1116,12 +1286,17 @@ Return strictly valid JSON: {"winnerKey": "${primary.selectedKey}" or "${auditor
         );
 
         if (arbiterRaw && arbiterRaw.parsed) {
+          const wKeysRaw = (isMulti && Array.isArray(arbiterRaw.parsed.winnerKeys || arbiterRaw.parsed.selectedKeys))
+            ? (arbiterRaw.parsed.winnerKeys || arbiterRaw.parsed.selectedKeys).map(k => extractOptionLetter(k, options)).filter(Boolean)
+            : null;
           const wRaw = arbiterRaw.parsed.winnerKey || arbiterRaw.parsed.selectedKey;
-          const winnerKey = wRaw ? extractOptionLetter(wRaw, options) : primary.selectedKey;
+          const winnerKeys = (wKeysRaw && wKeysRaw.length > 0) ? Array.from(new Set(wKeysRaw)) : null;
+          const winnerKey = winnerKeys ? winnerKeys[0] : (wRaw ? extractOptionLetter(wRaw, options) : primary.selectedKey);
           const winnerOpt = options.find(o => o.key.toLowerCase() === winnerKey);
           if (winnerOpt && !isOptionTextExcluded(winnerOpt.cleanText, excludedTexts)) {
             const loserKey = winnerKey === primary.selectedKey ? auditorKey : primary.selectedKey;
             primary.selectedKey = winnerKey;
+            if (isMulti && winnerKeys) primary.selectedKeys = winnerKeys;
             primary.alternateKey = loserKey;
             primary.reasoning = arbiterRaw.parsed.reasoning || critiqueText;
             primary.confidence = typeof arbiterRaw.parsed.confidence === 'number' ? arbiterRaw.parsed.confidence : 0.99;
@@ -1130,10 +1305,18 @@ Return strictly valid JSON: {"winnerKey": "${primary.selectedKey}" or "${auditor
             primary.engine = `AI Arbiter (${arbiterRaw.provider})`;
           }
         } else {
-          // If Arbiter unavailable and Auditor explicitly identified a compiler error missed by Scholar, prefer Auditor
-          if (/compiler\s*error|compile-time\s*error|negative constraint/i.test(critiqueText) && !/compiler\s*error/i.test(primary.reasoning || '')) {
+          // If Arbiter unavailable and Auditor caught a compiler error, negative constraint, or composite option missed by Scholar, prefer Auditor
+          const auditorOptText = (auditorOpt && auditorOpt.cleanText) || '';
+          const escapedPrimaryKey = String(primary.selectedKey || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const primaryInComposite = /\b(?:both|all\s+of\s+the\s+above)\b/i.test(auditorOptText) &&
+            (Boolean(escapedPrimaryKey && new RegExp(`\\b${escapedPrimaryKey}\\b`, 'i').test(auditorOptText)) || /all\s+of\s+the\s+above|both\s+of\s+these/i.test(auditorOptText));
+          const primaryRejectedComposite = /\bnot\s+both|only\s+statement|is\s+false|is\s+incorrect|distractor/i.test(primary.reasoning || '');
+          const isCompilerOrNegOverride = /compiler\s*error|compile-time\s*error|negative constraint/i.test(critiqueText) && !/compiler\s*error/i.test(primary.reasoning || '');
+
+          if (isCompilerOrNegOverride || (primaryInComposite && !primaryRejectedComposite)) {
             const oldKey = primary.selectedKey;
             primary.selectedKey = auditorKey;
+            if (isMulti) primary.selectedKeys = auditorKeysList;
             primary.alternateKey = oldKey;
             primary.reasoning = critiqueText;
             primary.councilOutcome = 'auditor-override';
@@ -1143,6 +1326,9 @@ Return strictly valid JSON: {"winnerKey": "${primary.selectedKey}" or "${auditor
             primary.auditorCritique = critiqueText;
           }
         }
+      } else {
+        primary.councilOutcome = 'auditor-note';
+        primary.auditorCritique = aParsed.critique || 'Auditor reviewed answer without alternate option.';
       }
     }
   }

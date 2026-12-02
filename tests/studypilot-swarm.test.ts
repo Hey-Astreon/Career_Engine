@@ -7,7 +7,7 @@
  * and Navigator (curriculum traverse & auto-progression).
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import StudyPilotScribe from "../studypilot/agent/scribe.js";
 import StudyPilotAuditor from "../studypilot/agent/auditor.js";
 import StudyPilotSentry from "../studypilot/agent/sentry.js";
@@ -3484,6 +3484,235 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(contentSrc).toContain("'sp_speed_mode', 'sp_auto_submit', 'sp_auto_advance', 'sp_groq_key', 'sp_gemini_key', 'sp_cerebras_key'");
       expect(contentSrc).toContain("verifySummaryAllAnswered");
       expect(contentSrc).toContain("extractConstraints");
+    });
+
+    it("Phase 145.28: Scribe parses <select> row prompts + same-origin iframes and Sentry avoids '2'->'21' substring hijack", async () => {
+      const selEl: any = {
+        name: "q4_sub2",
+        id: "q4_sub2",
+        value: "0",
+        options: [
+          { value: "0", text: "Choose...", textContent: "Choose..." },
+          { value: "1", text: "21", textContent: "21" },
+          { value: "2", text: "69", textContent: "69" },
+          { value: "3", text: "25", textContent: "25" }
+        ],
+        dispatchEvent: () => true,
+        closest: (s: string) => s === "tr" ? {
+          querySelector: (ps: string) => ps.includes("td.text") ? { innerText: "UDP port used by TFTP", textContent: "UDP port used by TFTP" } : null
+        } : null
+      };
+
+      const qSelectNode = {
+        id: "question-4",
+        className: "que match",
+        querySelector: (s: string) => {
+          if (s.includes(".no") || s.includes(".qno")) return { textContent: "Question 4" };
+          if (s.includes(".qtext")) return { innerText: "Match port:", textContent: "Match port:" };
+          return null;
+        },
+        querySelectorAll: (s: string) => s.includes("select") ? [selEl] : []
+      };
+
+      const parsed = StudyPilotScribe.parseMoodleQuestions({
+        title: "Quiz | AMIGO",
+        querySelector: () => null,
+        querySelectorAll: (s: string) => s.includes(".que") ? [qSelectNode] : []
+      } as any);
+
+      expect(parsed.questions[0].questionType).toBe("select");
+      expect((parsed.questions[0] as any).selectControls[0].prompt).toBe("UDP port used by TFTP");
+
+      // Value '2' MUST select value='2' (text '69'), never substring-hijack '21' (value='1')!
+      const okByVal = await StudyPilotSentry.actuateSelection(
+        parsed.questions[0] as any,
+        { selectedKey: "select", selectedMatches: { "0": "2" } } as any,
+        "instant"
+      );
+      expect(okByVal).toBe(true);
+      expect(selEl.value).toBe("2");
+
+      // Exact text '69' also selects value='2' cleanly
+      selEl.value = "0";
+      const okByTxt = await StudyPilotSentry.actuateSelection(
+        parsed.questions[0] as any,
+        { selectedKey: "select", selectedMatches: { "0": "69" } } as any,
+        "instant"
+      );
+      expect(okByTxt).toBe(true);
+      expect(selEl.value).toBe("2");
+
+      // Same-origin iframe lecture digest extraction
+      const iframeDoc = {
+        body: {
+          querySelectorAll: () => [
+            { tagName: "P", innerText: "Same-origin SCORM iframe content explains CEMS telemetry cleanly.", querySelector: () => null, closest: () => null }
+          ]
+        }
+      };
+      const lectureWithIframe = {
+        title: "2.1.5 Lesson | AMIGO",
+        querySelector: (sel: string) => sel.includes("#region-main")
+          ? {
+              querySelectorAll: (qSel: string) => qSel === "iframe" ? [{ contentDocument: iframeDoc }] : [],
+              querySelector: () => null
+            }
+          : (sel.includes(".breadcrumb") ? { querySelectorAll: () => [{ innerText: "CSE433" }, { innerText: "2.1.5 Lesson" }] } : null)
+      };
+      const kb = StudyPilotScribe.extractLectureDigest(lectureWithIframe as any);
+      expect(kb).not.toBeNull();
+      expect(kb?.digest).toContain("Same-origin SCORM iframe content explains CEMS telemetry");
+    });
+
+    it("Phase 145.28: buildSubjectPrompt merges cross-domain Java+Network rules compactly and executes Council on <select> & multi-checkbox", async () => {
+      const bg: any = await import("../studypilot/background.js");
+
+      const qSelect = {
+        questionNumber: "4",
+        questionType: "select",
+        questionText: "Match each Java / Network concept:",
+        options: [],
+        selectControls: [
+          { index: 0, name: "q4_0", prompt: "Default layout of Frame", choices: [{ value: "1", text: "BorderLayout" }, { value: "2", text: "FlowLayout" }] },
+          { index: 1, name: "q4_1", prompt: "UDP port used by TFTP", choices: [{ value: "1", text: "21" }, { value: "2", text: "69" }] }
+        ]
+      };
+
+      const crossPrompt = bg.buildSubjectPrompt(
+        qSelect,
+        "Object Oriented Programming Using Java (CSIT120) - Semester III",
+        "",
+        "(Short-answer / non-MCQ prompt)"
+      );
+      expect(crossPrompt).toContain("Herbert Schildt");
+      expect(crossPrompt).toContain("TFTP (UDP 69");
+      expect(crossPrompt).toContain("UDP port used by TFTP");
+      expect(crossPrompt.length).toBeLessThan(6500);
+
+      // Verify Stage 2 Auditor + Stage 3 Arbiter resolve wrong <select> match from Scholar
+      const origFetch = globalThis.fetch;
+      let callCount = 0;
+      globalThis.fetch = vi.fn(async () => {
+        callCount++;
+        if (callCount === 1) {
+          // Scholar picks wrong port "21"
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{ message: { content: JSON.stringify({ selectedMatches: { "0": "BorderLayout", "1": "21" }, reasoning: "Guessed 21.", confidence: 0.9 }) } }]
+            })
+          } as any;
+        }
+        if (callCount === 2) {
+          // Auditor challenges with correct port "69"
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{ message: { content: JSON.stringify({ verdict: "challenge", selectedMatches: { "0": "BorderLayout", "1": "69" }, critique: "TFTP uses UDP 69, not 21.", confidence: 0.99 }) } }]
+            })
+          } as any;
+        }
+        // Arbiter confirms Case B ("69")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: JSON.stringify({ selectedMatches: { "0": "BorderLayout", "1": "69" }, reasoning: "TFTP strictly uses UDP 69.", confidence: 0.99 }) } }]
+          })
+        } as any;
+      }) as any;
+
+      try {
+        const res = await bg.executeBackgroundAiSolve(qSelect, "CSIT120", { groqApiKey: "gsk_test", cerebrasApiKey: "csk_test" });
+        expect(res.councilOutcome).toBe("arbiter");
+        expect(res.selectedMatches["1"]).toBe("69");
+
+        // Multi-checkbox consensus preserves selectedKeys array
+        callCount = 0;
+        const qMulti = {
+          questionNumber: "3",
+          questionType: "multichoice",
+          isMultipleChoice: true,
+          questionText: "Select BOTH checked exceptions:",
+          options: [
+            { key: "a", cleanText: "IOException" },
+            { key: "b", cleanText: "NullPointerException" },
+            { key: "c", cleanText: "SQLException" }
+          ]
+        };
+        globalThis.fetch = vi.fn(async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: JSON.stringify({ verdict: "approve", selectedKey: "a", selectedKeys: ["a", "c"], reasoning: "Both checked.", confidence: 0.99 }) } }]
+          })
+        })) as any;
+
+        const multiRes = await bg.executeBackgroundAiSolve(qMulti, "CSIT120", { groqApiKey: "gsk_test" });
+        expect(multiRes.councilOutcome).toBe("consensus");
+        expect(multiRes.selectedKeys).toEqual(["a", "c"]);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    });
+
+    it("Phase 145.28: Auditor picks matching composite option ('Both C & E'), Mastermind keeps multi-keys, and content.js merges multi-page memory", async () => {
+      const fs = await import("fs");
+      const contentSrc = fs.readFileSync("studypilot/content.js", "utf8");
+      expect(contentSrc).toContain("isSameActiveAttempt");
+      expect(contentSrc).toContain("mem.pendingAttemptId");
+      expect(contentSrc).toContain("multiKeys.join('+')");
+      expect(contentSrc).toContain("delete mem.pendingAttemptId");
+
+      // Auditor must pick 'g' (Both C & E), NOT 'f' (Both A & B), when candidate picked 'c'
+      const audited = StudyPilotAuditor.auditAnswer(
+        {
+          questionNumber: 2,
+          traps: { hasDualOptionTrap: true, hasNegativeConstraint: false },
+          options: [
+            { key: "a", cleanText: "False 1" },
+            { key: "b", cleanText: "False 2" },
+            { key: "c", cleanText: "True C" },
+            { key: "e", cleanText: "True E" },
+            { key: "f", cleanText: "Both A & B" },
+            { key: "g", cleanText: "Both C & E" }
+          ]
+        } as any,
+        { selectedKey: "c", confidence: 0.85, reasoning: "Both statements are correct and verified." } as any
+      );
+      expect(audited.selectedKey).toBe("g");
+
+      // Mastermind preserves selectedKeys array when locked/reused multi-checkbox 'a+c' survives into retry
+      const plan: any = StudyPilotMastermind.deduceNextVector(
+        [
+          {
+            questionNumber: 1,
+            id: "q1",
+            questionType: "multichoice",
+            isMultipleChoice: false,
+            options: [{ key: "a", cleanText: "Alpha" }, { key: "b", cleanText: "Beta" }]
+          },
+          {
+            questionNumber: 2,
+            id: "q2",
+            questionType: "multichoice",
+            isMultipleChoice: true,
+            options: [{ key: "a", cleanText: "IOException" }, { key: "b", cleanText: "NPE" }, { key: "c", cleanText: "SQLException" }]
+          }
+        ] as any,
+        [
+          { selectedKey: "a", alternateKey: "b", confidence: 0.9, reasoning: "Guess 1" },
+          { selectedKey: "a", selectedKeys: ["a", "c"], confidence: 0.95, reasoning: "Multi" }
+        ] as any,
+        [
+          { attemptIndex: 1, selections: { "1": "b", "2": "a+c" }, score: 1, total: 2, percentage: 50 },
+          { attemptIndex: 2, selections: { "1": "a", "2": "a+c" }, score: 2, total: 2, percentage: 100 }
+        ] as any,
+        "quiz_multi_retry"
+      );
+      expect(plan.resolvedAudits[1].selectedKeys).toEqual(["a", "c"]);
     });
   });
 });

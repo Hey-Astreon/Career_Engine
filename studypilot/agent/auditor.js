@@ -14,7 +14,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const DUAL_OPTION_REGEX = /\b(?:both\s*(?:of\s*these|of\s*the\s*above|a\s*(?:and|&)\s*b|b\s*(?:and|&)\s*c|\(?a\)?\s*(?:and|&)\s*\(?b\)?|[0-9ivx]+\s*(?:and|&)\s*[0-9ivx]+|statements?|are\s*(?:correct|true|valid))|all\s*(?:of\s*the\s*above|of\s*these|the\s*above|of\s*the\s*mentioned|options?\s*are\s*correct))\b/i;
+  const DUAL_OPTION_REGEX = /\b(?:both\s*(?:of\s*these|of\s*the\s*above|\(?[a-j]\)?\s*(?:and|&)\s*\(?[a-j]\)?|[0-9ivx]+\s*(?:and|&)\s*[0-9ivx]+|statements?|are\s*(?:correct|true|valid))|all\s*(?:of\s*the\s*above|of\s*these|the\s*above|of\s*the\s*mentioned|options?\s*are\s*correct))\b/i;
   const NONE_OPTION_REGEX = /\b(?:none\s*(?:of\s*these|of\s*the\s*above|of\s*the\s*mentioned)|neither\s*(?:of\s*these|statement|[0-9ivx]+|nor))\b/i;
 
   function auditAnswer(question, candidateAnswer, retryContext = {}) {
@@ -126,7 +126,9 @@
 
     // 3. Red-Team Check: "Both of these" / "All of the above" Trap
     if (question.traps && question.traps.hasDualOptionTrap) {
-      const dualOption = question.options.find(o => DUAL_OPTION_REGEX.test(o.cleanText));
+      const dualOptions = question.options.filter(o => DUAL_OPTION_REGEX.test(o.cleanText));
+      const matchingDual = dualOptions.find(o => new RegExp(`\\b${cleanCandidateKey}\\b`, 'i').test(o.cleanText));
+      const dualOption = matchingDual || (dualOptions.length === 1 ? dualOptions[0] : null);
       if (dualOption) {
         const lowerReason = finalReasoning.toLowerCase();
         // Strictly protect single option: never override if reasoning indicates contrast, negation, or single validity

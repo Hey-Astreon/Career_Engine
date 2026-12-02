@@ -566,9 +566,17 @@
         engine = 'Mastermind CSP (Delta Shift)';
       }
 
+      let resolvedSelectedKey = chosenKey;
+      let resolvedSelectedKeys = aud.selectedKeys;
+      if (q && q.isMultipleChoice && chosenKey && String(chosenKey).includes('+')) {
+        resolvedSelectedKeys = String(chosenKey).split('+').map(k => k.trim()).filter(Boolean);
+        resolvedSelectedKey = resolvedSelectedKeys[0] || chosenKey;
+      }
+
       return {
         ...aud,
-        selectedKey: chosenKey,
+        selectedKey: resolvedSelectedKey,
+        selectedKeys: resolvedSelectedKeys,
         confidence: confirmedCorrect[qNum] ? 1.0 : (isPermuted ? 0.88 : aud.confidence),
         reasoning,
         engine

@@ -114,16 +114,40 @@
     if (question.questionType === 'select' && Array.isArray(question.selectControls) && question.selectControls.length > 0) {
       const matches = verifiedAnswer.selectedMatches || {};
       await sleep(delay);
+
+      // Infer whether AI keyed matches primarily by option value ("1","2") vs exact label text ("BorderLayout","69")
+      let batchValueOnlyHits = 0;
+      let batchTextOnlyHits = 0;
+      for (const sc of question.selectControls) {
+        const raw = matches[String(sc.index)] !== undefined ? matches[String(sc.index)] : matches[sc.name];
+        if (raw === undefined || raw === null || raw === '') continue;
+        const needle = String(raw).toLowerCase().trim();
+        const isExactVal = sc.choices.some(c => String(c.value).toLowerCase().trim() === needle);
+        const isExactTxt = sc.choices.some(c => c.text.toLowerCase().trim() === needle);
+        if (isExactVal && !isExactTxt) batchValueOnlyHits++;
+        if (isExactTxt && !isExactVal) batchTextOnlyHits++;
+      }
+      const preferValueFirst = batchValueOnlyHits > batchTextOnlyHits;
+
       let allMatched = true;
       for (const sc of question.selectControls) {
-        const chosen = matches[String(sc.index)] || matches[sc.name];
+        const chosen = matches[String(sc.index)] !== undefined ? matches[String(sc.index)] : matches[sc.name];
         const sel = sc.element;
-        if (!sel || !chosen) {
+        if (!sel || chosen === undefined || chosen === null || chosen === '') {
           allMatched = false;
           continue;
         }
         const needle = String(chosen).toLowerCase().trim();
-        const opt = sc.choices.find(c => String(c.value).toLowerCase() === needle || c.text.toLowerCase() === needle || c.text.toLowerCase().includes(needle));
+        // Priority passes: avoid substring collisions like "2" matching "21" before exact value "2" is checked!
+        const byExactVal = () => sc.choices.find(c => String(c.value).toLowerCase().trim() === needle);
+        const byExactTxt = () => sc.choices.find(c => c.text.toLowerCase().trim() === needle);
+        let opt = preferValueFirst ? (byExactVal() || byExactTxt()) : (byExactTxt() || byExactVal());
+        if (!opt && needle.length >= 3) {
+          opt = sc.choices.find(c => {
+            const t = c.text.toLowerCase().trim();
+            return t.includes(needle) || (t.length >= 3 && needle.includes(t));
+          });
+        }
         if (!opt) {
           allMatched = false;
           continue;

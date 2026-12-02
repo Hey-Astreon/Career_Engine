@@ -238,15 +238,32 @@
           const selects = Array.from(node.querySelectorAll('.answer select, select'));
           if (selects.length > 0) {
             questionType = 'select';
-            selectControls = selects.map((sel, sIdx) => ({
-              index: sIdx,
-              name: sel.name || sel.id || `select-${sIdx}`,
-              element: sel,
-              choices: Array.from(sel.options || []).map(o => ({
-                value: o.value,
-                text: (o.textContent || o.innerText || '').trim()
-              })).filter(c => c.value !== '' && c.value !== '0' && !/^choose/i.test(c.text))
-            }));
+            selectControls = selects.map((sel, sIdx) => {
+              let rowPrompt = '';
+              try {
+                const tr = typeof sel.closest === 'function' ? sel.closest('tr') : null;
+                if (tr && typeof tr.querySelector === 'function') {
+                  const promptEl = tr.querySelector('td.text, th, .text, td:first-child');
+                  if (promptEl) {
+                    rowPrompt = (promptEl.innerText || promptEl.textContent || '').replace(/\s+/g, ' ').trim();
+                  }
+                }
+                if (!rowPrompt && sel.parentElement && sel.parentElement.previousElementSibling) {
+                  rowPrompt = (sel.parentElement.previousElementSibling.innerText || sel.parentElement.previousElementSibling.textContent || '').replace(/\s+/g, ' ').trim();
+                }
+              } catch (e) {}
+
+              return {
+                index: sIdx,
+                name: sel.name || sel.id || `select-${sIdx}`,
+                prompt: rowPrompt,
+                element: sel,
+                choices: Array.from(sel.options || []).map(o => ({
+                  value: o.value,
+                  text: (o.textContent || o.innerText || '').trim()
+                })).filter(c => c.value !== '' && c.value !== '0' && !/^choose/i.test(c.text))
+              };
+            });
           }
         }
       }
@@ -626,6 +643,18 @@
 
     const noiseSelector = '#nav-drawer, .drawer-content, .courseindex, #course-index, .activity-navigation, .completion-info, footer, header, nav, script, style';
     const blocks = Array.from(mainRoot.querySelectorAll('h1, h2, h3, h4, p, li, dt, dd, td, th, pre, blockquote'));
+    // Also harvest same-origin embedded SLM iframes (common in AMIGO e-learning modules)
+    try {
+      const iframes = Array.from(mainRoot.querySelectorAll('iframe'));
+      for (const fr of iframes) {
+        try {
+          const iDoc = fr.contentDocument || (fr.contentWindow && fr.contentWindow.document);
+          if (iDoc && iDoc.body && typeof iDoc.body.querySelectorAll === 'function') {
+            blocks.push(...Array.from(iDoc.body.querySelectorAll('h1, h2, h3, h4, p, li, dt, dd, td, th, pre, blockquote')));
+          }
+        } catch (crossOriginErr) {}
+      }
+    } catch (e) {}
     const seen = new Set();
     const highSignal = [];
     const standardLines = [];
@@ -651,7 +680,7 @@
 
     let digest = '';
     for (const line of ordered) {
-      if ((digest.length + line.length + 3) > 1800) break;
+      if ((digest.length + line.length + 3) > 2400) break;
       digest += (digest ? '\n- ' : '- ') + line;
     }
 

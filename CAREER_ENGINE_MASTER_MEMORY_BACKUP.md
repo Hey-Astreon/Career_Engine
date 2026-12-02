@@ -6,7 +6,7 @@
 > **FOUNDER:** Roushan Kumar ([@Hey-Astreon](https://github.com/Hey-Astreon))  
 > **CO-FOUNDER:** Ayushi Raj ([@Ayushi507](https://github.com/Ayushi507))  
 > **OVERRIDE SECURITY CODE:** `9926`  
-> **LAST COGNITIVE SYNC:** December 3, 2026 (Phase 145.27: Live Microsoft Edge MV3 E2E Verification, Neutral 3rd-Provider Arbiter, Negative Regex Anti-Hijack & Syllabus-Grounded Auditor)
+> **LAST COGNITIVE SYNC:** December 3, 2026 (Phase 145.28: Adversarial Multi-Type Live Edge Gauntlet — Select Prompt & Substring Fix, Multi-Page Merge, Multi-Checkbox Preservation, Topic-Sliced Cross-Domain Prompts & Full Council Coverage)
 
 ---
 
@@ -6481,3 +6481,43 @@ graph TD
   - **Rule (No Defendant Judges Their Own Appeal):** Stage 3 Supreme Arbiter MUST exclude both Scholar's and Auditor's providers/models so tie-breaking routes to a neutral 3rd model family.
   - **Rule (Verify Unpacked Extension in Real Browser + Live Endpoints):** Unit mocks never expose 404/timeout latency stalls or model disagreements; test unpacked MV3 service worker + DOM injection in real Edge/Chrome against tricky questions before declaring complete.
 - **Status:** Complete. **63 / 63 Vitest tests passing**, `npx tsc --noEmit` **0 errors**, `node --check` clean, real Edge MV3 + live Groq/Gemini/NVIDIA E2E verified, repackaged `studypilot-extension.zip`, committed & pushed to `origin/main`.
+
+### ⚔️ Phase 145.28: Adversarial Multi-Type Live Edge Gauntlet — Dropdown Substring Hijack, Multi-Page Memory Wipe, Multi-Checkbox Loss & Full AI Council Extension (December 3, 2026)
+- **The Exact Challenge & Mistake Encountered:**
+  1. **Dropdown Matching `<select>` Returned Wrong Numeric Port (`"1"` = `21` instead of `"2"` = `69` for TFTP):**
+     - First, `Scribe.parseMoodleQuestions` dropped each dropdown table row's left-side prompt text (`td.text`), sending blank row labels to the AI.
+     - Second, even after adding row prompt extraction and getting `matches={"0":"1","1":"2","2":"2"}` from live Groq, `Sentry.actuateSelection` picked `<option value="1">21</option>` instead of `<option value="2">69</option>`.
+     - Third, cross-domain Java + Networking matching questions inside `CSIT120` never received the Networking syllabus rules because `extractSubjectCurriculumRules` used a mutually exclusive `if / else if` chain.
+  2. **Multi-Page Quiz Memory Wipe (`Page 2` overwrote `Page 1`):**
+     - On `attempt=9500&page=1`, `saveQuizSelections` replaced `mem.pendingSelections` (`{"1":"c",...,"5":"c"}`) with `{"6":"b"}`, destroying Page 1 selection & semantic history before grading.
+  3. **Multi-Checkbox (`isMultipleChoice`) Selection Truncation (`a+c` dropped to `a`):**
+     - Even when Sentry checked both checkboxes `["q3_a", "q3_c"]`, `content.js` only stored `aud.selectedKey` (`"a"`), discarding `"c"` (`SQLException`).
+  4. **Monolithic 13.5K-Char Java Prompts Triggered Groq `429` Exhaustion + NVIDIA `bad_json` + Skipped Council:**
+     - Sending all 76 lines of Modules 1–5 Java rules on every question (~13,508 chars / ~3.4K tokens) triggered Groq TPM `429` by Question 4.
+     - `nvidia/nemotron-3.5-lightning-30b-a3b` hit `bad_json` at `max_tokens: 400` because reasoning tokens filled the cap before emitting JSON.
+     - `executeBackgroundAiSolve` skipped Stage 2 Adversarial Auditor & Stage 3 Arbiter on `<select>` and `text` questions, left `councilOutcome` `undefined` when multi-checkbox `selectedKeys` conflicted, and starved on 7.5s NVIDIA/4.5s Gemini-Lite timeouts before reaching non-excluded fast Groq models (causing Q2 `"Both C & E"` split to fail back to `'c'`).
+     - `Scribe.extractLectureDigest` skipped same-origin embedded SCORM/SLM `iframe` nodes (`2.4K` cap vs `1.8K`), and `Auditor` hardcoded `a & b / b & c` in `DUAL_OPTION_REGEX` (missing `"Both C & E"`).
+- **Deep Root Cause Diagnosis:**
+  - **`sentry.js:126` single-pass `.find()` trap:** Testing `c.value === needle || c.text === needle || c.text.includes(needle)` element-by-element meant `needle="2"` hit `{ value: "1", text: "21" }` via `"21".includes("2")` BEFORE inspecting `{ value: "2", text: "69" }`.
+  - **Prompt bloat & non-additive domain dispatch:** Unconditional wall-of-text syllabus injection exhausts free-tier TPM, while `else if` hides Networking rules from Java quizzes.
+  - **Missing multi-page attempt identity & multi-key serialization:** Page navigation within the same `?attempt=` id needs merge semantics rather than full replacement.
+- **The Concrete Surgical Fix:**
+  1. **`studypilot/agent/scribe.js`:**
+     - Extracted `rowPrompt` (`td.text, th, .text, td:first-child` / `previousElementSibling`) onto `selectControls[].prompt`.
+     - Harvested same-origin embedded `iframe` bodies in `extractLectureDigest` and raised digest limit from `1800` to `2400` chars.
+  2. **`studypilot/agent/sentry.js`:**
+     - Replaced single-pass `.find()` with batch-inferred exact-match priority passes (`exact value` vs `exact text`), reserving `.includes()` strictly for `needle.length >= 3` so single-digit values like `"2"` never substring-hijack `"21"`.
+  3. **`studypilot/background.js`:**
+     - Converted `extractSubjectCurriculumRules` to **additive topic-aware section filtering** inspecting `courseContext`, `questionText`, `options`, and `selectControls` prompts/choices (cutting prompt sizes ~3.5x–4x from `13.5K` down to `3.0K–4.6K` chars and eliminating Groq `429`s).
+     - Raised NVIDIA `max_tokens` from `400` to `1200`, prioritized `gemini-flash-lite-latest` ahead of `gemini-flash-latest`, bumped `deadlineTs` to `28s`, and capped slow external Stage 3 Arbiter probes (`3800ms`, 1 model per slow tier) so ties finish reliably via fast 3rd models.
+     - Extended Stage 2 Adversarial Auditor & Stage 3 Supreme Arbiter to cover **dropdown matching (`select`)**, **short-answer (`text`)**, and **multi-checkbox (`selectedKeys`)**, plus composite-option override protection when `Both X & Y` includes Scholar's pick.
+  4. **`studypilot/agent/auditor.js` & `studypilot/agent/mastermind.js`:**
+     - Generalized `DUAL_OPTION_REGEX` across `\(?[a-j]\)?\s*(?:and|&)\s*\(?[a-j]\)?` and matched the composite option containing the candidate key (`Both C & E` rather than blindly picking `Both A & B`).
+     - Preserved `selectedKeys` array when Mastermind reconstructs `a+c` multi-checkbox answers on retries.
+  5. **`studypilot/content.js`:**
+     - Added `?attempt=` same-attempt merge for `pendingSelections` & `pendingSelectionMeta` in `saveQuizSelections` (cleared atomically in `recordQuizOutcome`), saved multi-checkbox arrays as `'a+c'` alongside combined `selectedText`, and formatted multi-key HUD displays (`A+C`).
+- **Hard-Won Engineering Experience & Rules:**
+  - **Rule (Never Mix Exact Value Matching and Substring Text Matching in One `.find()` Pass):** Always run full exact-match passes across all `<option>` items before attempting `.includes()`, and gate substring matching by minimum needle length (`>= 3`) so `"2"` can never match `"21"`.
+  - **Rule (Keep Prompts Topic-Sliced & Additive):** Never dump 10KB of unrelated textbook rules into every request; slice by keyword triggers and merge domains additively so free-tier TPM stays healthy across long multi-page quizzes.
+  - **Rule (Every Question Type Enters the Council):** Single-choice, multi-checkbox, dropdown `<select>`, and `text` questions must all pass Stage 2 Adversarial Audit and Stage 3 Supreme Arbitration.
+- **Status:** Complete. Live real Microsoft Edge adversarial gauntlet (`gauntlet-e2e.cjs`: Q1 `<pre><code>` Java visibility, Q2 7-option `a..g` `"Both C & E"` resolved via Stage 3 `AI Arbiter (gemini-lite)`, Q3 multi-checkbox `a+c`, Q4 cross-domain Java+Network `<select>` `["1","2","2"]`, Q5 negative trap, Page 2 Q6 + Q1..Q6 multi-page merge, Attempt 3 swapped order + shuffled options, ZERO Groq 429s) **passed 10/10**; `chrome-e2e-tricky.cjs` passed all Lecture KB + `-1` radio + Gate 4 summary + High-Stakes checks; `npx vitest run tests/studypilot-swarm.test.ts` **66 / 66 passed**; `npx tsc --noEmit` **0 errors**; `node --check` **`ALL_JS_OK`**; rebuilt `studypilot-extension.zip` (**96.0 KB**).

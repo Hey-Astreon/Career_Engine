@@ -134,11 +134,33 @@
     return bestEntry ? `[From Recent Course Section "${bestEntry.activityTitle || bestEntry.entryId}"]\n${bestEntry.digest}` : '';
   }
 
-  function saveQuizSelections(quizId, selections, selectionMeta = null, expectedAttemptCount = null) {
+  function saveQuizSelections(quizId, selections, selectionMeta = null, expectedAttemptCount = null, attemptId = null) {
     try {
       const mem = loadQuizMemory(quizId);
-      mem.pendingSelections = selections;
-      mem.pendingSelectionMeta = selectionMeta;
+      const currentAttemptId = attemptId || (() => {
+        try {
+          return new URLSearchParams(window.location.search).get('attempt') || null;
+        } catch (e) { return null; }
+      })();
+
+      // Multi-page quiz preservation: if saving Page 2+ of the SAME active attempt, MERGE instead of wiping Page 1!
+      const isSameActiveAttempt = Boolean(
+        currentAttemptId && mem.pendingAttemptId && String(mem.pendingAttemptId) === String(currentAttemptId)
+      );
+
+      mem.pendingSelections = isSameActiveAttempt && mem.pendingSelections
+        ? { ...mem.pendingSelections, ...selections }
+        : { ...selections };
+
+      if (selectionMeta) {
+        mem.pendingSelectionMeta = isSameActiveAttempt && mem.pendingSelectionMeta
+          ? { ...mem.pendingSelectionMeta, ...selectionMeta }
+          : { ...selectionMeta };
+      } else if (!isSameActiveAttempt) {
+        mem.pendingSelectionMeta = null;
+      }
+
+      mem.pendingAttemptId = currentAttemptId;
       mem.pendingAttemptTarget = expectedAttemptCount;
       const str = JSON.stringify(mem);
       try { localStorage.setItem(`sp_v2_quiz_memory_${quizId}`, str); } catch (e) {}
@@ -169,6 +191,7 @@
         });
         delete mem.pendingSelections;
         delete mem.pendingSelectionMeta;
+        delete mem.pendingAttemptId;
         delete mem.pendingAttemptTarget;
         const str = JSON.stringify(mem);
         try { localStorage.setItem(`sp_v2_quiz_memory_${quizId}`, str); } catch (e) {}
@@ -797,7 +820,9 @@
           continue;
         }
 
-        const displayKey = String(consensus.selectedKey).toUpperCase();
+        const displayKey = (q.isMultipleChoice && Array.isArray(consensus.selectedKeys) && consensus.selectedKeys.length > 0)
+          ? consensus.selectedKeys.map(k => String(k).toUpperCase()).join('+')
+          : String(consensus.selectedKey).toUpperCase();
         if (activeHud) {
           activeHud.setState('solving', {
             total: currentQuestions.length,
@@ -821,20 +846,34 @@
         }
       }
 
-      // Save current attempt selections + content-addressed option texts to persistent session memory
+      // Save current attempt selections + content-addressed option texts (preserving multi-select checkboxes & multi-page entries)
       const currentSelections = {};
       const currentSelectionMeta = {};
       currentQuestions.forEach((q, idx) => {
         const key = q.questionNumber || q.id || String(idx + 1);
-        const chosenKey = finalAudits[idx].selectedKey;
-        currentSelections[key] = chosenKey;
-        const matchedOpt = Array.isArray(q.options) && chosenKey
-          ? q.options.find(o => o.key.toLowerCase() === String(chosenKey).toLowerCase())
+        const aud = finalAudits[idx];
+        const multiKeys = (q.isMultipleChoice && Array.isArray(aud.selectedKeys) && aud.selectedKeys.length > 0)
+          ? aud.selectedKeys.map(k => String(k).toLowerCase().trim())
           : null;
+        const chosenKey = multiKeys ? multiKeys.join('+') : aud.selectedKey;
+        currentSelections[key] = chosenKey;
+
+        let selectedText = '';
+        if (multiKeys && Array.isArray(q.options)) {
+          selectedText = multiKeys
+            .map(mk => q.options.find(o => o.key.toLowerCase() === mk)?.cleanText || '')
+            .filter(Boolean)
+            .join(' | ');
+        } else if (Array.isArray(q.options) && aud.selectedKey) {
+          const matchedOpt = q.options.find(o => o.key.toLowerCase() === String(aud.selectedKey).toLowerCase());
+          selectedText = matchedOpt ? matchedOpt.cleanText : '';
+        }
+
         currentSelectionMeta[key] = {
           questionSig: (Mastermind && typeof Mastermind.buildQuestionSig === 'function') ? Mastermind.buildQuestionSig(q) : (q.questionSig || ''),
           selectedKey: chosenKey || null,
-          selectedText: matchedOpt ? matchedOpt.cleanText : ''
+          selectedKeys: multiKeys || undefined,
+          selectedText
         };
       });
       saveQuizSelections(currentQuizId, currentSelections, currentSelectionMeta, pastAttempts.length + 1);
