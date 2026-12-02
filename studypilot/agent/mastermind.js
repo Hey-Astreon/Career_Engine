@@ -291,7 +291,10 @@
       if (confirmedCorrect[qNum]) {
         nextSelections[qNum] = confirmedCorrect[qNum];
       } else {
-        nextSelections[qNum] = bestAttempt.selections[qNum] || (candidateAudits[i] ? candidateAudits[i].selectedKey.toLowerCase().trim() : 'a');
+        const candKey = candidateAudits[i] && candidateAudits[i].selectedKey
+          ? String(candidateAudits[i].selectedKey).toLowerCase().trim()
+          : 'a';
+        nextSelections[qNum] = bestAttempt.selections[qNum] || candKey;
       }
     });
 

@@ -83,21 +83,30 @@
             window.StudyPilotMastermind.storePerfectSolution(quizId, perfectSels);
           }
         }
-
-        try {
-          const existingRaw = localStorage.getItem(`sp_v2_quiz_outcome_${quizId}`);
-          const existing = existingRaw ? JSON.parse(existingRaw) : {};
-          localStorage.setItem(`sp_v2_quiz_outcome_${quizId}`, JSON.stringify({
-            ...existing,
-            score: gradeInfo.score,
-            total: gradeInfo.total,
-            percentage: gradeInfo.percentage,
-            isPerfect: Boolean(gradeInfo.isPerfect),
-            isHighStakes: Boolean(isHighStakes),
-            timestamp: Date.now()
-          }));
-        } catch (e) {}
       }
+
+      // CRITICAL SAFETY PERSISTENCE: Always record the high-stakes flag, even on a fresh
+      // assessment with no grade yet. Inspector.getAssessmentStakes() reads this key on
+      // attempt.php / summary.php where "Attempts allowed: 3" is not printed, so without it
+      // a Module Assessment would be misclassified as an unlimited practice quiz.
+      // NOTE: Must use the same `sp_quiz_outcome_` key that inspector.js, scribe.js and
+      // navigateNext() read/write. A previous `sp_v2_` prefix here silently broke all of them.
+      try {
+        const existingRaw = localStorage.getItem(`sp_quiz_outcome_${quizId}`);
+        const existing = existingRaw ? JSON.parse(existingRaw) : {};
+        const outcome = {
+          ...existing,
+          isHighStakes: Boolean(isHighStakes) || Boolean(existing.isHighStakes),
+          timestamp: Date.now()
+        };
+        if (gradeInfo && gradeInfo.hasGrade) {
+          outcome.score = gradeInfo.score;
+          outcome.total = gradeInfo.total;
+          outcome.percentage = gradeInfo.percentage;
+          outcome.isPerfect = Boolean(gradeInfo.isPerfect);
+        }
+        localStorage.setItem(`sp_quiz_outcome_${quizId}`, JSON.stringify(outcome));
+      } catch (e) {}
     } catch (e) {}
   }
 
@@ -209,8 +218,22 @@
         const Inspector = window.StudyPilotInspector;
         if (!Sentry || !Scribe) return;
 
-        // Stage A: On Summary Page, Auto-Submit
+        // Stage A: On Summary Page, Auto-Submit (PRACTICE ONLY)
         if (currentPageMode === 'quiz-summary' && autoSubmit) {
+          const summaryStakes = (Inspector && typeof Inspector.getAssessmentStakes === 'function')
+            ? Inspector.getAssessmentStakes(document)
+            : { isHighStakes: false };
+
+          if (summaryStakes.isHighStakes) {
+            // SAFETY LAW: never submit a finite-attempt assessment automatically.
+            if (activeHud) {
+              activeHud.setState('idle', {
+                statusText: '🛡️ High-Stakes Assessment: review your answers, then click "Submit all and finish" manually. Auto-submit is disabled.'
+              });
+            }
+            return;
+          }
+
           if (activeHud) {
             activeHud.setState('submitting', { statusText: 'Auto-Submitting Quiz Summary...' });
           }
@@ -380,10 +403,20 @@
           }
 
           // Subcase C3: Fresh Unattempted Quiz -> Auto-Launch Attempt!
+          // SAFETY LAW: On a finite-attempt high-stakes assessment we NEVER auto-click "Start attempt".
+          // The student must start the attempt themselves so no attempts are consumed by accident.
           if (!gradeInfo.hasGrade && attemptBtn && stakes.canSafelyAttempt) {
+            if (stakes.isHighStakes) {
+              if (activeHud) {
+                activeHud.setState('idle', {
+                  statusText: `🛡️ High-Stakes Assessment ready. Click "Start Attempt" when you are ready — StudyPilot will fill every answer and pause before submitting.`
+                });
+              }
+              return;
+            }
             if (activeHud) {
-              activeHud.setState('submitting', { 
-                statusText: stakes.isHighStakes ? '🛡️ High-Stakes Assessment: Launching Attempt 1 of 3...' : 'Launching Quiz Attempt...' 
+              activeHud.setState('submitting', {
+                statusText: 'Launching Quiz Attempt...'
               });
             }
             await Sentry.sleep(1200);
@@ -482,6 +515,7 @@
       });
     }
 
+    const Scribe = window.StudyPilotScribe;
     const Scholar = window.StudyPilotScholar;
     const Auditor = window.StudyPilotAuditor;
     const Sentry = window.StudyPilotSentry;
@@ -489,9 +523,28 @@
     const Mastermind = window.StudyPilotMastermind;
     const speedMode = config.speedMode || 'humanized';
 
+    // Hard dependency guard: a missing agent must fail loudly with a clear HUD message
+    // instead of throwing an obscure "is not a function" mid-solve.
+    if (!Scholar || typeof Scholar.solveQuestion !== 'function' ||
+        !Auditor || typeof Auditor.auditAnswer !== 'function' ||
+        !Sentry || typeof Sentry.actuateSelection !== 'function') {
+      if (activeHud) {
+        activeHud.setState('error', { error: 'StudyPilot agents failed to load. Reload the page and try again.' });
+      }
+      isSolving = false;
+      return;
+    }
+
     const stakes = (Inspector && typeof Inspector.getAssessmentStakes === 'function')
       ? Inspector.getAssessmentStakes(document)
       : { isHighStakes: false, attemptsAllowed: Infinity, attemptsUsed: 0, attemptsRemaining: Infinity, canSafelyAttempt: true };
+
+    // SAFETY LAW: On a finite-attempt high-stakes assessment, StudyPilot may fill answers but
+    // MUST NEVER submit the attempt automatically. Moodle only consumes an attempt when it is
+    // submitted, so pausing here keeps the student's remaining attempts completely safe and
+    // lets them review every answer before committing.
+    const isHighStakesAssessment = Boolean(stakes.isHighStakes);
+    const allowAutoSubmit = Boolean(config.autoSubmit) && !isHighStakesAssessment;
 
     const currentQuizId = getQuizId(window.location.href);
     const quizMemory = loadQuizMemory(currentQuizId);
@@ -575,6 +628,19 @@
         const q = currentQuestions[i];
         const consensus = finalAudits[i];
 
+        if (!consensus || !consensus.selectedKey) {
+          console.warn(`[StudyPilot] Skipping Q${q.questionNumber}: no selectable option key.`);
+          if (activeHud) {
+            activeHud.addSolvedLog({
+              questionNumber: q.questionNumber,
+              selectedKey: 'SKIP',
+              reasoning: (consensus && consensus.reasoning) || 'No answer options could be parsed for this question.',
+              engine: 'Auditor Safety Guard'
+            });
+          }
+          continue;
+        }
+
         if (activeHud) {
           activeHud.setState('solving', {
             total: currentQuestions.length,
@@ -614,17 +680,27 @@
               statusText: `🚨 Inspector Alert: Q${audit.unattemptedQuestions.map(u => u.questionNumber).join(', ')} missing! Re-solving...`
             });
           }
+          // Re-parse the live DOM once so genuinely lazy-loaded questions can be recovered
+          // instead of silently skipped.
+          let freshParsedQuestions = null;
           for (const missing of audit.unattemptedQuestions) {
-            const parsedQ = currentQuestions.find(cq => String(cq.questionNumber) === String(missing.questionNumber)) || (
-              Scribe && typeof Scribe.parseMoodleQuestions === 'function' && missing.node
-                ? (Scribe.parseMoodleQuestions(missing.node.ownerDocument || document).questions.find(q => String(q.questionNumber) === String(missing.questionNumber)) || null)
-                : null
-            ) || {
-              id: missing.node.id,
-              questionNumber: missing.questionNumber,
-              questionText: (missing.node.innerText || '').trim(),
-              options: []
-            };
+            let parsedQ = currentQuestions.find(cq => String(cq.questionNumber) === String(missing.questionNumber)) || null;
+
+            if (!parsedQ && Scribe && typeof Scribe.parseMoodleQuestions === 'function') {
+              if (!freshParsedQuestions) {
+                const fresh = Scribe.parseMoodleQuestions(document);
+                freshParsedQuestions = (fresh && fresh.questions) || [];
+              }
+              parsedQ = freshParsedQuestions.find(cq => String(cq.questionNumber) === String(missing.questionNumber)) || null;
+            }
+
+            // If the question still cannot be parsed with its options, never guess blindly.
+            // Skip it (leaving it visibly blank) instead of crashing or mis-clicking.
+            if (!parsedQ || !parsedQ.options || parsedQ.options.length === 0) {
+              console.warn(`[Inspector] Q${missing.questionNumber} could not be parsed; leaving it for manual review.`);
+              continue;
+            }
+
             const isMissingMultiMarkOrHighStakes = Boolean(stakes.isHighStakes || (parsedQ.marks && parsedQ.marks >= 2));
             const scholarAns = await Scholar.solveQuestion(parsedQ, courseContext, {
               ...config,
@@ -632,6 +708,10 @@
               marks: parsedQ.marks || 1.0
             });
             const consensus = Auditor.auditAnswer(parsedQ, scholarAns);
+            if (!consensus || !consensus.selectedKey) {
+              console.warn(`[Inspector] Q${missing.questionNumber} audit returned no selectable key; leaving blank.`);
+              continue;
+            }
             await Sentry.actuateSelection(parsedQ, consensus, speedMode);
             const selKey = parsedQ.questionNumber || parsedQ.id || String(missing.questionNumber);
             currentSelections[selKey] = consensus.selectedKey;
@@ -644,8 +724,8 @@
         }
       }
 
-      // Step 4: Auto-Submit if enabled
-      if (config.autoSubmit) {
+      // Step 4: Auto-Submit if enabled (NEVER on finite-attempt high-stakes assessments)
+      if (allowAutoSubmit) {
         if (activeHud) {
           activeHud.setState('submitting', {
             statusText: 'Agent 4 (Sentry) finishing attempt...'
@@ -655,10 +735,17 @@
       }
 
       if (activeHud) {
-        activeHud.setState('complete', {
-          total: currentQuestions.length,
-          statusText: `Completed ${currentQuestions.length}/${currentQuestions.length} questions!`
-        });
+        if (isHighStakesAssessment) {
+          activeHud.setState('idle', {
+            total: currentQuestions.length,
+            statusText: `🛡️ All ${currentQuestions.length} answers filled. Auto-submit is disabled on this finite-attempt assessment — review the answers, then click "Finish attempt" yourself. Your remaining attempts stay safe.`
+          });
+        } else {
+          activeHud.setState('complete', {
+            total: currentQuestions.length,
+            statusText: `Completed ${currentQuestions.length}/${currentQuestions.length} questions!`
+          });
+        }
       }
     } catch (err) {
       console.error('[StudyPilot] Swarm execution error:', err);

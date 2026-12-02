@@ -328,7 +328,10 @@
           const outcomeRaw = localStorage.getItem(`sp_quiz_outcome_${quizId}`);
           if (outcomeRaw) {
             const outcome = JSON.parse(outcomeRaw);
-            if (!outcome.isPerfect && !outcome.isHighStakes && !outcome.accepted) {
+            // Only treat the quiz as "not mastered" once a real grade has been recorded.
+            // (Fresh outcome records exist before the first attempt and must not mark an
+            // untouched quiz as imperfect, or curriculum navigation would loop on it.)
+            if (typeof outcome.score === 'number' && !outcome.isPerfect && !outcome.isHighStakes && !outcome.accepted) {
               hasImperfectPracticeScore = true;
             }
           }
@@ -381,16 +384,26 @@
     return false;
   }
 
+  // Removes the "Grade to pass: 15.00 out of 30.00" threshold phrase from a node's text instead
+  // of discarding the whole node. Moodle sometimes wraps both the threshold and the real
+  // "Highest grade: 21.00 / 30.00" inside the same container div, which previously made the
+  // grade completely undetectable.
+  function stripPassThreshold(raw) {
+    return String(raw || '')
+      .replace(/grade\s*to\s*pass\s*:?\s*[0-9\.]+\s*(?:out\s*of|\/)\s*[0-9\.]+\.?/gi, ' ')
+      .replace(/passing\s*grade\s*:?\s*[0-9\.]+\s*(?:out\s*of|\/)\s*[0-9\.]+\.?/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   function extractQuizGrade(doc = document) {
     const textNodes = Array.from(doc.querySelectorAll('h2, h3, h4, p, div.feedback, .quizinfo, .generaltable, .box, div, td, th'));
 
     // Priority 1: Search specifically for "Highest grade", "Final grade", "Your final grade for this quiz is", or "Overall grade"
-    // STRICTLY skip "Grade to pass: 15.00 out of 30.00" threshold text!
+    // after masking out the "Grade to pass: 15.00 out of 30.00" threshold text.
     for (const node of textNodes) {
-      const txt = (node.innerText || node.textContent || '').trim();
-      if (/grade\s*to\s*pass|passing\s*grade/i.test(txt)) {
-        continue;
-      }
+      const txt = stripPassThreshold(node.innerText || node.textContent);
+      if (!txt) continue;
       const match = txt.match(/(?:highest\s*grade|final\s*grade|overall\s*grade|your\s*final\s*grade[^0-9]*)[^0-9]*(?:is|:)?\s*([0-9\.]+)\s*(?:\/|\s*out of\s*)\s*([0-9\.]+)/i);
       if (match) {
         const score = parseFloat(match[1]);
@@ -408,12 +421,10 @@
       }
     }
 
-    // Priority 2: Fallback for other grade labels (strictly ignoring "Grade to pass")
+    // Priority 2: Fallback for other grade labels (pass threshold already masked out)
     for (const node of textNodes) {
-      const txt = (node.innerText || node.textContent || '').trim();
-      if (/grade\s*to\s*pass|passing\s*grade/i.test(txt)) {
-        continue;
-      }
+      const txt = stripPassThreshold(node.innerText || node.textContent);
+      if (!txt) continue;
       const match = txt.match(/(?:your\s*grade|grade)[^0-9]*(?:is|:)?\s*([0-9\.]+)\s*(?:\/|\s*out of\s*)\s*([0-9\.]+)/i);
       if (match) {
         const score = parseFloat(match[1]);

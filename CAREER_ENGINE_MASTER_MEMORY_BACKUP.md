@@ -6376,3 +6376,49 @@ graph TD
   - **Rule (The Strict Single-Variable Invariant):** In differential quiz solving, NEVER shift more than one question per attempt. If an unconfirmed question must shift away from an eliminated option, that shift IS the single-variable delta. Shifting a second question simultaneously makes the delta mathematically unsolvable.
   - **Rule (The Unchanged Question Deduction Theorem):** In a 2-question quiz where each question has equal weight, if Question A changes and the overall score remains identical, Question A was wrong in both attempts, and the UNCHANGED Question B is 100% confirmed correct. Lock Question B immediately to collapse search space to <= 2 remaining choices.
 - **Status:** Complete. 51/51 Vitest tests passing, TypeScript clean, extension package rebuilt (82.7 KB), and pushed to `main`.
+
+### 🛡️ Phase 145.25: High-Stakes Safety Hardening & Storage-Namespace Reconciliation (November 28, 2026)
+- **The Exact Challenge & Mistake Encountered:**
+  1. **Module Assessment Misclassified as a Practice Quiz on `attempt.php`:**
+     - On a 3-attempt `2nd Module Assessment`, StudyPilot behaved like an unlimited practice quiz: Mastermind permutation/CSP deduction and Auditor vector-collision flipping ran on a finite-attempt graded assessment.
+  2. **High-Stakes Attempts Could Be Auto-Submitted:**
+     - `executeSwarmAutoSolve` auto-clicked "Finish attempt" and the summary page auto-clicked "Submit all and finish" even on a 3-attempt assessment, silently consuming a limited attempt without human review.
+  3. **Undefined `Scribe` ReferenceError on Missing-Question Recovery:**
+     - `executeSwarmAutoSolve` referenced `Scribe` without declaring it. When the Inspector found an unanswered question that was not in `currentQuestions`, the recovery path threw `ReferenceError: Scribe is not defined`, leaving questions unanswered ("skipping questions").
+  4. **Attempts-Table Header Counted as a Used Attempt:**
+     - `getAssessmentStakes` accepted any row containing the word "attempt", so the table header (`Attempt / State / Marks / Grade / Review`) inflated `attemptsUsed`.
+  5. **Grade Undetectable When Threshold and Grade Share a Node:**
+     - `extractQuizGrade` discarded any node whose text contained "Grade to pass", so a wrapper holding both the threshold and "Highest grade: 21.00 / 30.00" made the grade invisible.
+  6. **Auditor Crash on Unparsed Options:**
+     - `auditAnswer` dereferenced `question.options[0].key` on a zero-option question, throwing a `TypeError`.
+- **Deep Root Cause Diagnosis:**
+  - **Storage-namespace mismatch:** `recordQuizOutcome` wrote `sp_v2_quiz_outcome_<id>`, but `inspector.getAssessmentStakes`, `scribe.parseCurriculum`, and `navigateNext` all read/write `sp_quiz_outcome_<id>`. The persisted high-stakes flag was therefore never visible to the gatekeeper on `attempt.php`/`summary.php` (where "Attempts allowed: 3" is not printed), so the guard silently failed open.
+  - **Finite-attempt safety was not enforced at the actuation layer:** Stage A (summary auto-submit) and Stage F (`autoSubmit`) had no stakes check, so the protection lived only in the retry gate (C0.1/C0.6), not at submission.
+  - **Strict-mode scoping:** the recovery block relied on an undeclared identifier.
+  - **Regex precision:** substring matching (`includes('attempt')`) instead of the structural `Attempt <n>` label.
+  - **Whole-node rejection:** skipping a node for containing the threshold phrase instead of masking the phrase.
+- **The Concrete Surgical Fix:**
+  1. **`studypilot/content.js` — Storage Reconciliation & Always-Persist Flag:**
+     - `recordQuizOutcome` now writes the canonical `sp_quiz_outcome_<id>` key, and always persists `isHighStakes` even before any grade exists (fresh assessment), while preserving `accepted`/grade fields. Legacy `sp_v2_` reads remain supported in the Inspector.
+  2. **`studypilot/content.js` — Submission Safety Law:**
+     - `executeSwarmAutoSolve` computes `isHighStakesAssessment` and `allowAutoSubmit = Boolean(config.autoSubmit) && !isHighStakesAssessment`. On high-stakes it fills answers, then sets HUD idle with explicit "review, then click Finish attempt yourself" guidance.
+     - Stage A (summary) skips auto-submit and returns early on high-stakes. Stage C3 no longer auto-clicks "Start attempt" on high-stakes; the student starts the attempt manually.
+  3. **`studypilot/content.js` — Agent Guard & Recovery Repair:**
+     - Declared `const Scribe = window.StudyPilotScribe;` and added a hard dependency guard with a clear HUD error if any agent fails to load.
+     - Missing-question recovery now re-parses the live DOM once, and skips (rather than blindly clicking) any question whose options cannot be parsed.
+  4. **`studypilot/agent/inspector.js`:**
+     - Attempt rows counted strictly via `/attempt\s*\d+/i` (header no longer counts).
+     - Persisted flag read from both `sp_quiz_outcome_` and legacy `sp_v2_quiz_outcome_`.
+     - Added document-title signal for "Module/Graded/End-Term Assessment" when the page h1 is only the course name.
+  5. **`studypilot/agent/scribe.js`:**
+     - Added `stripPassThreshold()` to mask the "Grade to pass" phrase instead of discarding the node, so the real "Highest grade" is always found.
+     - `parseCurriculum` only marks a practice quiz as unmastered once a numeric `score` exists, preventing navigation loops on fresh outcome records.
+  6. **`studypilot/agent/auditor.js`:**
+     - Zero-option guard returning `{ verified: false, selectedKey: null, confidence: 0 }` instead of crashing.
+  7. **Tests (`tests/studypilot-swarm.test.ts`):**
+     - Added 3 regression tests: header-row attempt counting, grade extraction from a combined node, and zero-option Auditor safety.
+- **Hard-Won Engineering Experience & Rules:**
+  - **Rule (Single Storage Namespace):** A persisted flag is only as reliable as its key. Every writer and reader of a localStorage key must share one canonical namespace; a mismatched prefix silently fails open on exactly the pages that need the guard most.
+  - **Rule (Finite-Attempt Safety Is Enforced at the Actuation Layer):** Blocking the retry button is not enough. Submission and attempt-launch must each independently check the stakes; otherwise auto-submit still burns a limited attempt.
+  - **Rule (Never Guess With Zero Options):** If a question's options cannot be parsed, leave it visibly blank for manual review. Never dereference an empty option list or click a fabricated answer.
+- **Status:** Complete. StudyPilot suite 56/56 Vitest tests passing (including Phase 145.25 hardening + downstream `selectedKey: null` propagation, `summary.php?attempt=` DOM `cmid` fallback, and unified `HIGH_STAKES_TITLE_REGEX`), `npx tsc --noEmit` 0 errors, `node --check` clean on all modified scripts, and `studypilot-extension.zip` rebuilt.

@@ -3032,4 +3032,117 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(plan.differingQuestions.length).toBe(1);
     });
   });
+
+  describe("StudyPilot hardening: attempt counting, grade extraction and empty-option safety", () => {
+    it("never counts the attempts-table header row as a used attempt", () => {
+      const headerRow = { innerText: "Attempt\nState\nMarks / 30\nGrade / 30\nReview" };
+      const usedRow = { innerText: "Attempt 1\nFinished\n21 / 30\n21 / 30\nReview" };
+      const mockDoc = {
+        querySelectorAll: (sel: string) => {
+          if (sel.includes("tr")) return [headerRow, usedRow];
+          return [
+            { innerText: "2nd Module Assessment", closest: () => null },
+            { innerText: "Attempts allowed: 3", closest: () => null }
+          ];
+        }
+      };
+
+      const stakes = StudyPilotInspector.getAssessmentStakes(mockDoc as any);
+      expect(stakes.attemptsUsed).toBe(1);
+      expect(stakes.attemptsRemaining).toBe(2);
+    });
+
+    it("extracts the highest grade even when the same node also contains 'Grade to pass'", () => {
+      const combinedWrapper = {
+        innerText: "Attempts allowed: 3\nGrading method: Highest grade\nGrade to pass: 15.00 out of 30.00\nHighest grade: 21.00 / 30.00"
+      };
+      const mockDoc = {
+        title: "2nd Module Assessment | AMIGO",
+        querySelector: () => null,
+        querySelectorAll: () => [combinedWrapper]
+      };
+
+      const grade = StudyPilotScribe.extractQuizGrade(mockDoc as any);
+      expect(grade.hasGrade).toBe(true);
+      expect(grade.score).toBe(21);
+      expect(grade.total).toBe(30);
+      expect(grade.isPerfect).toBe(false);
+    });
+
+    it("does not crash the Auditor when a question has zero parsed options", () => {
+      const result = StudyPilotAuditor.auditAnswer(
+        { id: "q1", questionText: "Unparseable", options: [] } as any,
+        { selectedKey: "a", confidence: 0.9, reasoning: "guess" } as any
+      );
+      expect(result.verified).toBe(false);
+      expect(result.selectedKey).toBeNull();
+      expect(result.confidence).toBe(0);
+    });
+
+    it("propagates selectedKey: null safely through Mastermind, resolveVectorCollision, and Sentry", async () => {
+      const zeroOptQuestion = { id: "q1", questionNumber: 1, questionText: "Essay", options: [] };
+      const nullAudit = StudyPilotAuditor.auditAnswer(
+        zeroOptQuestion as any,
+        { selectedKey: "a", confidence: 0.9, reasoning: "guess" } as any
+      );
+
+      // Sentry skips gracefully without throwing
+      const actuated = await StudyPilotSentry.actuateSelection(zeroOptQuestion as any, nullAudit as any, "instant");
+      expect(actuated).toBe(false);
+
+      // Auditor resolveVectorCollision does not crash on null selectedKey
+      const collision = StudyPilotAuditor.resolveVectorCollision(
+        [zeroOptQuestion] as any,
+        [nullAudit] as any,
+        [{ selections: { "1": "a" } }] as any
+      );
+      expect(collision.collisionDetected).toBe(false);
+
+      // Mastermind deduceNextVector handles null selectedKey safely
+      const plan: any = StudyPilotMastermind.deduceNextVector(
+        [zeroOptQuestion] as any,
+        [nullAudit] as any,
+        [{ selections: { "1": "a" }, score: 0, total: 1, percentage: 0 }],
+        "sim_zero_opt"
+      );
+      expect(plan.applied).toBe(true);
+    });
+
+    it("resolves canonical quiz cmid from DOM on summary.php?attempt=... and catches Internal Assessment in doc.title", () => {
+      const prevWindow = (globalThis as any).window;
+      const prevStorage = (globalThis as any).localStorage;
+      const store: Record<string, string> = {
+        "sp_quiz_outcome_245714": JSON.stringify({ isHighStakes: true, timestamp: Date.now() })
+      };
+      (globalThis as any).window = { location: { href: "https://amigo.amityonline.com/mod/quiz/summary.php?attempt=105580628" } };
+      (globalThis as any).localStorage = {
+        getItem: (k: string) => store[k] || null,
+        setItem: (k: string, v: string) => { store[k] = v; }
+      };
+
+      try {
+        // 1. Persisted lookup via DOM input[name="cmid"] even when URL only has ?attempt=
+        const summaryDoc = {
+          title: "Summary of attempt | AMIGO",
+          querySelector: (sel: string) => sel.includes("cmid") ? { value: "245714" } : null,
+          querySelectorAll: () => []
+        };
+        const summaryStakes = StudyPilotInspector.getAssessmentStakes(summaryDoc as any);
+        expect(summaryStakes.isHighStakes).toBe(true);
+
+        // 2. Consistent doc.title detection for Internal Assessment / Mid-Term
+        const titleOnlyDoc = {
+          title: "Internal Assessment | AMIGO",
+          querySelector: () => null,
+          querySelectorAll: () => []
+        };
+        (globalThis as any).window = { location: { href: "https://amigo.amityonline.com/mod/quiz/summary.php?attempt=999" } };
+        const titleStakes = StudyPilotInspector.getAssessmentStakes(titleOnlyDoc as any);
+        expect(titleStakes.isHighStakes).toBe(true);
+      } finally {
+        (globalThis as any).window = prevWindow;
+        (globalThis as any).localStorage = prevStorage;
+      }
+    });
+  });
 });

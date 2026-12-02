@@ -34,7 +34,12 @@
   }
 
   async function actuateSelection(question, verifiedAnswer, speedMode = 'humanized') {
-    const targetKey = verifiedAnswer.selectedKey.toLowerCase();
+    if (!verifiedAnswer || !verifiedAnswer.selectedKey || !question || !Array.isArray(question.options) || question.options.length === 0) {
+      console.warn(`[Sentry] Skipping actuation for question ${question ? question.id : 'unknown'}: missing selectedKey or options.`);
+      return false;
+    }
+
+    const targetKey = String(verifiedAnswer.selectedKey).toLowerCase();
     const matchedOption = question.options.find(o => o.key.toLowerCase() === targetKey);
 
     if (!matchedOption || !matchedOption.inputElement) {

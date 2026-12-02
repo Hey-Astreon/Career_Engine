@@ -105,27 +105,57 @@
     let gradeToPass = null;
     let hasMainPracticeNotice = false;
 
+    const HIGH_STAKES_TITLE_REGEX = /\b(?:\d+(?:st|nd|rd|th)?\s+)?module\s+assessment\b|\bgraded\s+assessment\b|\bend\s+term\s+assessment\b|\binternal\s+assessment\b|\bfinal\s+assessment\b|\bmid[-\s]?term\b/i;
+
     // Explicit High-Stakes Heading Check (ALWAYS wins over practice heuristics)
-    if (/\b(?:\d+(?:st|nd|rd|th)?\s+)?module\s+assessment\b|\bgraded\s+assessment\b|\bend\s+term\s+assessment\b|\binternal\s+assessment\b|\bfinal\s+assessment\b|\bmid[-\s]?term\b/i.test(headingText)) {
+    if (HIGH_STAKES_TITLE_REGEX.test(headingText)) {
       isHighStakes = true;
       attemptsAllowed = 3;
     }
 
-    // Check persisted high-stakes flag (for quiz/attempt.php where "Attempts allowed: 3" isn't printed)
+    // Check persisted high-stakes flag (for quiz/attempt.php and summary.php where "Attempts allowed: 3" isn't printed)
     try {
       if (!isHighStakes && typeof window !== 'undefined' && window.location && typeof localStorage !== 'undefined') {
         const u = new URL(window.location.href);
-        const qid = u.searchParams.get('id') || u.searchParams.get('cmid');
+        let qid = u.searchParams.get('id') || u.searchParams.get('cmid');
+
+        // On summary.php?attempt=... URLs that omit cmid, resolve the canonical quiz id from the DOM.
+        if (!qid && doc && typeof doc.querySelector === 'function') {
+          const cmidInput = doc.querySelector('input[name="cmid"]');
+          if (cmidInput && cmidInput.value) {
+            qid = String(cmidInput.value).trim();
+          } else {
+            const viewLink = doc.querySelector('.breadcrumb a[href*="/mod/quiz/view.php?id="], nav a[href*="/mod/quiz/view.php?id="]');
+            const linkHref = viewLink ? (viewLink.getAttribute('href') || viewLink.href || '') : '';
+            const idMatch = linkHref.match(/[?&]id=([0-9]+)/);
+            if (idMatch) qid = idMatch[1];
+          }
+        }
+        if (!qid) {
+          qid = u.searchParams.get('attempt');
+        }
+
         if (qid) {
-          const savedRaw = localStorage.getItem(`sp_quiz_outcome_${qid}`);
-          if (savedRaw) {
-            const saved = JSON.parse(savedRaw);
+          // Read the canonical key first, then the legacy v2 key for backward compatibility.
+          const raw = localStorage.getItem(`sp_quiz_outcome_${qid}`) ||
+                      localStorage.getItem(`sp_v2_quiz_outcome_${qid}`);
+          if (raw) {
+            const saved = JSON.parse(raw);
             if (saved && saved.isHighStakes === true) {
               isHighStakes = true;
               attemptsAllowed = 3;
             }
           }
         }
+      }
+    } catch (e) {}
+
+    // Document title is a reliable secondary signal on attempt/summary pages whose h1 is
+    // only the course name (e.g. "2nd Module Assessment: Network Basics | AMIGO").
+    try {
+      if (!isHighStakes && doc && typeof doc.title === 'string' && HIGH_STAKES_TITLE_REGEX.test(doc.title)) {
+        isHighStakes = true;
+        attemptsAllowed = 3;
       }
     } catch (e) {}
 
@@ -153,12 +183,14 @@
       }
     }
 
-    // Check count of finished attempts in attempts table
+    // Check count of finished attempts in attempts table.
+    // A row must contain an actual "Attempt <n>" label; otherwise the table header
+    // ("Attempt / State / Marks / Grade / Review") is miscounted as a used attempt.
     const attemptRows = doc.querySelectorAll('.generaltable tbody tr, .quizattemptsummary tbody tr');
     if (attemptRows && attemptRows.length > 0) {
       const validRows = Array.from(attemptRows).filter(tr => {
-        const rowText = (tr.innerText || tr.textContent || '').toLowerCase();
-        return rowText.includes('attempt') || rowText.includes('finished') || rowText.includes('review');
+        const rowText = (tr.innerText || tr.textContent || '');
+        return /attempt\s*\d+/i.test(rowText);
       });
       attemptsUsed = validRows.length;
     }

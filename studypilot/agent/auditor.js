@@ -18,6 +18,18 @@
   const NONE_OPTION_REGEX = /\b(?:none\s*(?:of\s*these|of\s*the\s*above|of\s*the\s*mentioned)|neither\s*(?:of\s*these|statement|[0-9ivx]+|nor))\b/i;
 
   function auditAnswer(question, candidateAnswer, retryContext = {}) {
+    // Defensive guard: never crash on a question whose answer options could not be parsed.
+    if (!question || !Array.isArray(question.options) || question.options.length === 0) {
+      return {
+        verified: false,
+        selectedKey: null,
+        alternateKey: null,
+        confidence: 0,
+        reasoning: 'No answer options could be parsed for this question.',
+        auditNotes: 'Question has zero options; nothing to select.'
+      };
+    }
+
     if (!candidateAnswer || !candidateAnswer.selectedKey) {
       const fallback = question.options[0] ? question.options[0].key : 'a';
       const alternate = question.options[1] ? question.options[1].key : (fallback === 'a' ? 'b' : 'a');
@@ -200,7 +212,9 @@
       return { resolvedResults: auditResults, collisionDetected: false, flippedIndex: -1 };
     }
 
-    const currentVectorStr = auditResults.map(a => a.selectedKey.toLowerCase().trim()).join(',');
+    const currentVectorStr = auditResults
+      .map(a => (a && a.selectedKey ? String(a.selectedKey).toLowerCase().trim() : ''))
+      .join(',');
     const hasCollision = pastVectors.includes(currentVectorStr);
 
     if (!hasCollision) {
@@ -220,7 +234,7 @@
         return;
       }
       const conf = typeof res.confidence === 'number' ? res.confidence : 0.85;
-      if (conf < minConf && res.alternateKey && res.alternateKey !== res.selectedKey) {
+      if (conf < minConf && res && res.selectedKey && res.alternateKey && res.alternateKey !== res.selectedKey) {
         minConf = conf;
         minConfIdx = idx;
       }
