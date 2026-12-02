@@ -3145,4 +3145,312 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       }
     });
   });
+
+  describe("StudyPilot v3.0: Zero-Blank Airlock, Lecture RAG, Adversarial AI Council & Semantic Mastermind", () => {
+    it("Gate 1 & Gate 3: excludes Moodle hidden value='-1' Clear-Choice radio and stray .checked icons", () => {
+      const clearRadio = { tagName: "INPUT", type: "radio", value: "-1", checked: true, id: "q1_-1", name: "q1_r" };
+      const realRadioA = { tagName: "INPUT", type: "radio", value: "0", checked: false, id: "q1_a", name: "q1_r" };
+      const labelA = { tagName: "LABEL", innerText: "a. Real choice", textContent: "a. Real choice" };
+      const clearContainer = {
+        closest: (s: string) => s.includes("clearchoice") ? {} : null,
+        querySelector: () => clearRadio
+      };
+      const optAContainer = {
+        closest: () => null,
+        querySelector: (s: string) => s.includes("input") ? realRadioA : (s.includes("label") ? labelA : null)
+      };
+
+      const qNode = {
+        id: "question-1",
+        querySelector(sel: string) {
+          if (sel.includes(".no")) return { textContent: "Question 1" };
+          if (sel.includes(".qtext")) return { innerText: "Which choice is valid?", textContent: "Which choice is valid?" };
+          return null;
+        },
+        querySelectorAll(sel: string) {
+          if (sel.includes(".answer")) return [optAContainer, clearContainer];
+          if (sel.includes("input[type=\"radio\"]")) return [realRadioA, clearRadio];
+          return [];
+        }
+      };
+
+      const mockDoc = {
+        title: "Quiz | AMIGO",
+        querySelector: () => null,
+        querySelectorAll: (sel: string) => sel.includes(".que") ? [qNode] : []
+      };
+
+      // Scribe must exclude value="-1" and parse only the real option 'a'
+      const parsed = StudyPilotScribe.parseMoodleQuestions(mockDoc as any);
+      expect(parsed.questions[0].options.length).toBe(1);
+      expect(parsed.questions[0].options[0].key).toBe("a");
+
+      // Inspector must NOT count the default-checked value="-1" radio as answered!
+      const audit = StudyPilotInspector.verifyAllQuestionsAttempted(mockDoc as any);
+      expect(audit.isAllAttempted).toBe(false);
+      expect(audit.unattemptedCount).toBe(1);
+
+      // Once user actually selects realRadioA, Inspector passes!
+      realRadioA.checked = true;
+      const cleanAudit = StudyPilotInspector.verifyAllQuestionsAttempted(mockDoc as any);
+      expect(cleanAudit.isAllAttempted).toBe(true);
+    });
+
+    it("Gate 4: Inspector.verifySummaryAllAnswered blocks submission if any row is Not yet answered", () => {
+      const mockSummaryDoc = {
+        querySelectorAll: () => [
+          { innerText: "Question\tStatus" },
+          { innerText: "1\tAnswer saved\t1.00" },
+          { innerText: "2\tNot yet answered\t1.00" }
+        ]
+      };
+      const blocked = StudyPilotInspector.verifySummaryAllAnswered(mockSummaryDoc as any);
+      expect(blocked.isAllAnswered).toBe(false);
+      expect(blocked.unansweredRows.length).toBe(1);
+      expect(blocked.unansweredRows[0].questionNumber).toBe(2);
+
+      const okDoc = {
+        querySelectorAll: () => [
+          { innerText: "Question\tStatus" },
+          { innerText: "1\tAnswer saved" },
+          { innerText: "2\tAnswer saved" }
+        ]
+      };
+      const passed = StudyPilotInspector.verifySummaryAllAnswered(okDoc as any);
+      expect(passed.isAllAnswered).toBe(true);
+      expect(passed.unansweredRows.length).toBe(0);
+    });
+
+    it("Sentry never fabricates checked=true on broken inputs and avoids double-toggling nested labels", async () => {
+      let clickCount = 0;
+      const nestedInput = {
+        tagName: "INPUT",
+        type: "checkbox",
+        checked: false,
+        click() {
+          clickCount++;
+          this.checked = !this.checked;
+        }
+      };
+      const wrappingLabel = {
+        tagName: "LABEL",
+        contains: (el: any) => el === nestedInput,
+        click() {
+          nestedInput.click();
+        }
+      };
+      const qCheck = {
+        id: "q_nested",
+        options: [{ key: "a", inputElement: nestedInput, labelElement: wrappingLabel }]
+      };
+      const ok = await StudyPilotSentry.actuateSelection(qCheck as any, { selectedKey: "a" } as any, "instant");
+      expect(ok).toBe(true);
+      expect(nestedInput.checked).toBe(true);
+      expect(clickCount).toBe(1); // Must NOT click wrapping label a second time!
+
+      // Broken input whose click does nothing must return false (never force input.checked = true!)
+      const brokenInput = { tagName: "INPUT", type: "radio", checked: false, click() {} };
+      const qBroken = { id: "q_broken", options: [{ key: "a", inputElement: brokenInput, labelElement: null }] };
+      const failedOk = await StudyPilotSentry.actuateSelection(qBroken as any, { selectedKey: "a" } as any, "instant");
+      expect(failedOk).toBe(false);
+      expect(brokenInput.checked).toBe(false);
+
+      // Text input actuation
+      const txtEl = { tagName: "INPUT", type: "text", value: "", dispatchEvent: () => true };
+      const qText = { id: "q_text", questionType: "text", textInputElement: txtEl, options: [] };
+      const txtOk = await StudyPilotSentry.actuateSelection(qText as any, { selectedKey: "TCP Port 21" } as any, "instant");
+      expect(txtOk).toBe(true);
+      expect(txtEl.value).toBe("TCP Port 21");
+    });
+
+    it("Scribe extracts Course Lecture Digest cleanly for 2.1.5 and grounds buildSubjectPrompt with excluded options", async () => {
+      const bg: any = await import("../studypilot/background.js");
+      const mainRegion = {
+        querySelectorAll: () => [
+          { tagName: "H2", innerText: "2.1.5 Green Business Applications", querySelector: () => null, closest: () => null },
+          { tagName: "P", innerText: "Green Business Applications integrate carbon modeling directly into CRM and supply chain execution.", querySelector: () => ({}), closest: () => null },
+          { tagName: "P", innerText: "Sidebar noise ignored", querySelector: () => null, closest: (s: string) => s.includes("#nav-drawer") ? {} : null }
+        ]
+      };
+      const lectureDoc = {
+        title: "2.1.5 Green Business Applications | AMIGO",
+        querySelector: (sel: string) => {
+          if (sel.includes(".breadcrumb")) {
+            return {
+              querySelectorAll: () => [
+                { innerText: "Green computing (CSE433)-Semester III" },
+                { innerText: "2.1.5 Green Business Applications" }
+              ]
+            };
+          }
+          if (sel.includes("#region-main")) return mainRegion;
+          return { innerText: "2.1.5 Green Business Applications" };
+        }
+      };
+      const kb = StudyPilotScribe.extractLectureDigest(lectureDoc as any);
+      expect(kb).not.toBeNull();
+      if (!kb) throw new Error("Expected lecture digest");
+      expect(kb.courseKey).toBe("sp_course_kb_cse433");
+      expect(kb.sectionCode).toBe("2.1.5");
+      expect(kb.digest).toContain("Green Business Applications integrate carbon modeling");
+      expect(kb.digest).not.toContain("Sidebar noise ignored");
+
+      const prompt = bg.buildSubjectPrompt(
+        { questionText: "What do Green Business Applications integrate?", options: [] },
+        "CSE433",
+        "",
+        "(a) Carbon modeling\n(b) Manual paper",
+        {
+          lectureDigest: kb.digest,
+          excludedOptionTexts: ["Manual paper"]
+        }
+      );
+      expect(prompt).toContain("COURSE LECTURE & STUDY MATERIAL EXCERPT");
+      expect(prompt).toContain("Carbon modeling");
+      expect(prompt).toContain("EMPIRICALLY DISPROVEN OPTIONS");
+      expect(prompt).toContain("Manual paper");
+    });
+
+    it("Adversarial AI Council resolves split via Supreme Arbiter and refuses silent 'a' fallback when all APIs fail", async () => {
+      const bg: any = await import("../studypilot/background.js");
+      const q = {
+        id: "q_arb",
+        questionNumber: 1,
+        questionText: "Which statement accurately reflects Amity Green BPM governance?",
+        options: [
+          { key: "a", cleanText: "Only IT hardware procurement matters" },
+          { key: "b", cleanText: "Continuous measurement and stakeholder KPI governance" },
+          { key: "c", cleanText: "Manual billing only" }
+        ]
+      };
+
+      const originalFetch = global.fetch;
+      let callCount = 0;
+      global.fetch = (async () => {
+        callCount++;
+        if (callCount === 1) {
+          // Scholar picks 'a'
+          return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ selectedKey: "a", alternateKey: "b", reasoning: "Initial pick A", confidence: 0.9 } ) } }] }) } as any;
+        }
+        if (callCount === 2) {
+          // Cross-family Adversarial Auditor challenges -> prefers 'b'
+          return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ verdict: "challenge", selectedKey: "b", critique: "KPI governance is core.", confidence: 0.96 }) }] } }] }) } as any;
+        }
+        // Supreme Arbiter confirms 'b'
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ winnerKey: "b", reasoning: "Arbiter confirms Case B", confidence: 0.99 }) } }] }) } as any;
+      }) as any;
+
+      try {
+        const solved = await bg.executeBackgroundAiSolve(q, "Green computing (CSE433)", {
+          groqApiKey: "test-groq",
+          geminiApiKey: "test-gemini",
+          nvidiaApiKey: "test-nvidia"
+        });
+        expect(solved.selectedKey).toBe("b");
+        expect(solved.councilOutcome).toBe("arbiter");
+        expect(solved.engine).toContain("AI Arbiter");
+      } finally {
+        global.fetch = originalFetch;
+      }
+
+      // When ALL providers fail (500), must fail loudly with selectedKey: null & propagate through Auditor (no silent 'a'!)
+      global.fetch = (async () => ({ ok: false, status: 500 }) as any) as any;
+      try {
+        const failedRes = await bg.executeBackgroundAiSolve(q, "Green computing (CSE433)", {
+          groqApiKey: "test-groq",
+          geminiApiKey: "test-gemini",
+          nvidiaApiKey: "test-nvidia"
+        });
+        expect(failedRes.failed).toBe(true);
+        expect(failedRes.selectedKey).toBeNull();
+        expect(failedRes.engine).toBe("AI Cascade Unavailable");
+
+        const auditedFail = StudyPilotAuditor.auditAnswer(q as any, failedRes);
+        expect(auditedFail.failed).toBe(true);
+        expect(auditedFail.selectedKey).toBeNull();
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it("Shuffle-proof Mastermind tracks selections by text+signature across shuffled attempts and extracts constraints", () => {
+      // Attempt 1 DOM: Q1=(a:"Alpha"), Q2=(b:"Beta") -> 1.0/2.0
+      const pastAttempts = [
+        {
+          selections: { "1": "a", "2": "b" },
+          selectionMeta: {
+            "1": { questionSig: "what is concept one", selectedKey: "a", selectedText: "Alpha" },
+            "2": { questionSig: "what is concept two", selectedKey: "b", selectedText: "Beta" }
+          },
+          score: 1.0,
+          total: 2.0,
+          percentage: 50.0
+        },
+        // Attempt 2 DOM SHUFFLED: "Alpha" moved to "d", "Beta" stayed "b", Q1 switched to "c" ("Gamma") -> 0.0/2.0!
+        {
+          selections: { "1": "c", "2": "b" },
+          selectionMeta: {
+            "1": { questionSig: "what is concept one", selectedKey: "c", selectedText: "Gamma" },
+            "2": { questionSig: "what is concept two", selectedKey: "b", selectedText: "Beta" }
+          },
+          score: 0.0,
+          total: 2.0,
+          percentage: 0.0
+        }
+      ];
+
+      // Attempt 3 DOM SHUFFLED AGAIN! "Alpha" is now at key "c", "Beta" is at key "a", "Delta" is at key "d"!
+      const shuffledQ3 = [
+        {
+          id: "q1",
+          questionNumber: 1,
+          questionText: "What is concept one?",
+          questionSig: "what is concept one",
+          options: [
+            { key: "a", cleanText: "Gamma" },
+            { key: "b", cleanText: "Wrong1" },
+            { key: "c", cleanText: "Alpha" },
+            { key: "d", cleanText: "Wrong2" }
+          ]
+        },
+        {
+          id: "q2",
+          questionNumber: 2,
+          questionText: "What is concept two?",
+          questionSig: "what is concept two",
+          options: [
+            { key: "a", cleanText: "Beta" },
+            { key: "b", cleanText: "WrongB" },
+            { key: "c", cleanText: "Delta" },
+            { key: "d", cleanText: "CorrectTwo" }
+          ]
+        }
+      ];
+
+      const constraints: any = StudyPilotMastermind.extractConstraints(shuffledQ3 as any, pastAttempts, "sim_shuffled");
+      // Even though Attempt 1 chose "Alpha" on key "a" and Attempt 3 has "Alpha" on key "c",
+      // Semantic Mastermind MUST confirm Q1 = "c" ("Alpha")!
+      expect(constraints.confirmedKeys["1"]).toBe("c");
+      // And "Beta" (now at "a" in Q2) MUST be in eliminatedTexts for Q2!
+      expect(constraints.eliminatedTexts["2"]).toContain("Beta");
+      expect(constraints.eliminatedKeys["2"]).toContain("a");
+
+      // Now constraint-guided AI picks "d" ("CorrectTwo") for Q2; Mastermind must pick "d" instead of alphabetical "b" ("WrongB")!
+      const guidedAudits = [
+        { selectedKey: "c", confidence: 1.0, reasoning: "Locked" },
+        { selectedKey: "d", alternateKey: "c", confidence: 0.95, reasoning: "AI chose CorrectTwo excluding Beta" }
+      ];
+      const plan: any = StudyPilotMastermind.deduceNextVector(shuffledQ3 as any, guidedAudits as any, pastAttempts, "sim_shuffled");
+      expect(plan.resolvedAudits[0].selectedKey).toBe("c");
+      expect(plan.resolvedAudits[1].selectedKey).toBe("d");
+    });
+
+    it("verifies content.js fetches user keys/speed and wires Gate 4 summary airlock", async () => {
+      const fs = await import("fs");
+      const contentSrc = fs.readFileSync("studypilot/content.js", "utf8");
+      expect(contentSrc).toContain("'sp_speed_mode', 'sp_auto_submit', 'sp_auto_advance', 'sp_groq_key', 'sp_gemini_key', 'sp_cerebras_key'");
+      expect(contentSrc).toContain("verifySummaryAllAnswered");
+      expect(contentSrc).toContain("extractConstraints");
+    });
+  });
 });

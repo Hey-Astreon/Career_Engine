@@ -127,17 +127,17 @@
 
       if (!questionText) return;
 
-      // 3. Extract Options
+      // 3. Extract Options (Filter out Moodle's hidden clear-choice radio value="-1" and disabled inputs!)
       const options = [];
       let optionContainers = Array.from(node.querySelectorAll('.answer > div, .answer .r0, .answer .r1, .answer .form-check, .answer label, .formulation .answer > div'));
 
       // Fallback: search all inputs inside the question
       if (optionContainers.length === 0) {
         const directInputs = Array.from(node.querySelectorAll('input[type="radio"], input[type="checkbox"]'));
-        optionContainers = directInputs.map(inp => inp.closest('label') || inp.parentElement).filter(Boolean);
+        optionContainers = directInputs.map(inp => (typeof inp.closest === 'function' ? inp.closest('label') : null) || inp.parentElement).filter(Boolean);
       }
 
-      optionContainers.forEach((optNode, optIdx) => {
+      optionContainers.forEach((optNode) => {
         let input = optNode.querySelector('input[type="radio"], input[type="checkbox"]');
         if (!input && optNode.tagName === 'INPUT') {
           input = optNode;
@@ -152,6 +152,16 @@
         }
 
         if (!input) return;
+
+        // CRITICAL GATE 1: Skip Moodle's hidden "Clear my choice / Not answered" radio (value="-1")
+        const rawVal = input.value !== undefined && input.value !== null ? String(input.value).trim() : '';
+        const inClearChoice = typeof optNode.closest === 'function' && optNode.closest('.qtype_multichoice_clearchoice');
+        const inputInClearChoice = typeof input.closest === 'function' && input.closest('.qtype_multichoice_clearchoice');
+        if (rawVal === '-1' || input.disabled || input.type === 'hidden' || inClearChoice || inputInClearChoice) {
+          return;
+        }
+
+        const optIdx = options.length;
 
         // Extract label element
         let label = optNode.tagName === 'LABEL' ? optNode : optNode.querySelector('label');
@@ -215,15 +225,46 @@
         }
       });
 
+      // 3b. Detect non-radio text/shortanswer inputs and select/matching dropdowns when no radio/checkboxes matched
+      let questionType = options.length > 0 ? (options.some(o => o.isCheckbox) ? 'multichoice-multi' : 'multichoice') : 'unknown';
+      let textInputElement = null;
+      let selectControls = [];
+      if (options.length === 0 && typeof node.querySelector === 'function') {
+        const txtInput = node.querySelector('input[type="text"], textarea');
+        if (txtInput && !txtInput.disabled) {
+          questionType = 'text';
+          textInputElement = txtInput;
+        } else if (typeof node.querySelectorAll === 'function') {
+          const selects = Array.from(node.querySelectorAll('.answer select, select'));
+          if (selects.length > 0) {
+            questionType = 'select';
+            selectControls = selects.map((sel, sIdx) => ({
+              index: sIdx,
+              name: sel.name || sel.id || `select-${sIdx}`,
+              element: sel,
+              choices: Array.from(sel.options || []).map(o => ({
+                value: o.value,
+                text: (o.textContent || o.innerText || '').trim()
+              })).filter(c => c.value !== '' && c.value !== '0' && !/^choose/i.test(c.text))
+            }));
+          }
+        }
+      }
+
       // 4. Trap Detection
       const hasNegativeConstraint = NEGATIVE_REGEX.test(questionText);
       const hasDualOptionTrap = options.some(opt => DUAL_OPTION_REGEX.test(opt.cleanText));
+      const questionSig = questionText.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
 
       questions.push({
         id,
         questionNumber: parseInt(questionNumber, 10) || index + 1,
         questionText,
+        questionSig,
+        questionType,
         options,
+        textInputElement,
+        selectControls,
         marks, // Question marks / weight (1.0, 2.0, 4.0)
         isMultipleChoice: options.some(o => o.isCheckbox),
         traps: {
@@ -555,6 +596,77 @@
     };
   }
 
+  function extractSectionCode(text) {
+    const m = String(text || '').match(/\b(\d+\.\d+(?:\.\d+)?)\b/);
+    return m ? m[1] : '';
+  }
+
+  function getCourseStorageKey(courseContext) {
+    const raw = String(courseContext || '');
+    const codeMatch = raw.match(/\b([A-Z]{2,6}\d{2,4})\b/);
+    if (codeMatch) {
+      return `sp_course_kb_${codeMatch[1].toLowerCase()}`;
+    }
+    const base = raw.split('>')[0].replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').toLowerCase().slice(0, 48);
+    return `sp_course_kb_${base || 'default'}`;
+  }
+
+  function extractLectureDigest(doc = document) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+
+    const courseContext = extractCourseContext(doc);
+    const titleEl = doc.querySelector('.page-header-headings h2, #region-main h2, #region-main h1, .breadcrumb li:last-child, h2, h1');
+    const activityTitle = titleEl ? (titleEl.innerText || titleEl.textContent || '').trim() : (doc.title ? doc.title.split('|')[0].trim() : '');
+    const sectionCode = extractSectionCode(activityTitle) || extractSectionCode(courseContext) || extractSectionCode(doc.title || '');
+
+    const mainRoot = doc.querySelector('#region-main [role="main"], #region-main .generalbox, #region-main .no-overflow, #region-main') || doc.body;
+    if (!mainRoot || typeof mainRoot.querySelectorAll !== 'function') {
+      return null;
+    }
+
+    const noiseSelector = '#nav-drawer, .drawer-content, .courseindex, #course-index, .activity-navigation, .completion-info, footer, header, nav, script, style';
+    const blocks = Array.from(mainRoot.querySelectorAll('h1, h2, h3, h4, p, li, dt, dd, td, th, pre, blockquote'));
+    const seen = new Set();
+    const highSignal = [];
+    const standardLines = [];
+
+    blocks.forEach((el) => {
+      if (typeof el.closest === 'function' && el.closest(noiseSelector)) return;
+      const txt = (el.innerText || el.textContent || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+      if (txt.length < 15 || seen.has(txt)) return;
+      if (/^(done:\s*view|mark as done|back|next|previous|jump to|feedback)/i.test(txt)) return;
+      seen.add(txt);
+
+      const tag = (el.tagName || '').toUpperCase();
+      const hasStrong = typeof el.querySelector === 'function' && Boolean(el.querySelector('strong, b'));
+      if (/^H[1-4]$/.test(tag) || hasStrong || /\b(?:is defined as|refers to|stands for|means|consists of|types of|advantage|disadvantage|principle|layer|protocol)\b/i.test(txt)) {
+        highSignal.push(txt);
+      } else {
+        standardLines.push(txt);
+      }
+    });
+
+    const ordered = [...highSignal, ...standardLines];
+    if (ordered.length === 0) return null;
+
+    let digest = '';
+    for (const line of ordered) {
+      if ((digest.length + line.length + 3) > 1800) break;
+      digest += (digest ? '\n- ' : '- ') + line;
+    }
+
+    if (!digest) return null;
+
+    return {
+      courseKey: getCourseStorageKey(courseContext),
+      courseContext,
+      activityTitle,
+      sectionCode,
+      digest,
+      capturedAt: Date.now()
+    };
+  }
+
   return {
     parseMoodleQuestions,
     extractCourseContext,
@@ -562,6 +674,9 @@
     parseCurriculum,
     hasPassiveViewCompletion,
     extractQuizGrade,
-    extractQuizAttemptsHistory
+    extractQuizAttemptsHistory,
+    extractSectionCode,
+    getCourseStorageKey,
+    extractLectureDigest
   };
 });

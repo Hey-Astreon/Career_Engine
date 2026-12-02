@@ -6,7 +6,7 @@
 > **FOUNDER:** Roushan Kumar ([@Hey-Astreon](https://github.com/Hey-Astreon))  
 > **CO-FOUNDER:** Ayushi Raj ([@Ayushi507](https://github.com/Ayushi507))  
 > **OVERRIDE SECURITY CODE:** `9926`  
-> **LAST COGNITIVE SYNC:** November 28, 2026 (Phase 145.24: The Mastermind Single-Variable Invariant & Tanenbaum Module 4 Network Layer Mastery)
+> **LAST COGNITIVE SYNC:** December 3, 2026 (Phase 145.26: StudyPilot v3.0 — Lecture RAG, 3-Role Adversarial AI Council, Shuffle-Proof Semantic Mastermind & 4-Gate Zero-Blank Airlock)
 
 ---
 
@@ -6422,3 +6422,31 @@ graph TD
   - **Rule (Finite-Attempt Safety Is Enforced at the Actuation Layer):** Blocking the retry button is not enough. Submission and attempt-launch must each independently check the stakes; otherwise auto-submit still burns a limited attempt.
   - **Rule (Never Guess With Zero Options):** If a question's options cannot be parsed, leave it visibly blank for manual review. Never dereference an empty option list or click a fabricated answer.
 - **Status:** Complete. StudyPilot suite 56/56 Vitest tests passing (including Phase 145.25 hardening + downstream `selectedKey: null` propagation, `summary.php?attempt=` DOM `cmid` fallback, and unified `HIGH_STAKES_TITLE_REGEX`), `npx tsc --noEmit` 0 errors, `node --check` clean on all modified scripts, and `studypilot-extension.zip` rebuilt.
+
+### 🚀 Phase 145.26: StudyPilot v3.0 — Lecture RAG, 3-Role Adversarial AI Council, Shuffle-Proof Mastermind & 4-Gate Zero-Blank Airlock (December 3, 2026)
+- **The Exact Challenge & Mistake Encountered:**
+  1. **4-Attempt Loops on Conceptually Straightforward Practice Quizzes (`Quiz : 2.1.5 Green Business Applications`, `id=239876`: 50% -> 0% -> 50% -> 50%):**
+     - StudyPilot threw away 100% of visited AMIGO lecture content (`2.1.5`) when solving quizzes.
+     - Agent 3 (`auditor.js`) made zero AI calls (string-matching rubber stamp).
+     - `background.js` wasted timeouts across unverified/failing endpoints until `scholar.js` hit its `15s` cutoff and silently guessed option `'a'` (`Academic Baseline`), while `content.js` dropped `sp_speed_mode`, `sp_groq_key`, and `sp_gemini_key` from `chrome.storage.sync.get`.
+     - Mastermind saved only raw letters (`"a"`, `"b"`), corrupting eliminations whenever Moodle shuffled option order, and Step 5a ignored AI by picking alphabetical `validOpts[0]`.
+  2. **Silent Blank Quiz Submissions:**
+     - Moodle renders a hidden default-checked `"Not answered / Clear my choice"` radio (`value="-1"`) on unattempted MCQs; `Inspector.verifyAllQuestionsAttempted` matched `input[type="radio"]:checked` and generic `.checked` classes without excluding `value="-1"`, returning `isAllAttempted: true` on completely blank questions.
+     - `Sentry.actuateSelection` could double-toggle `<label>`-wrapped checkboxes/radios and forced `input.checked = true` to mask failed clicks while `content.js` ignored its return value.
+     - Stage A on `summary.php` auto-submitted without inspecting `.quizsummaryofattempt` for `"Not yet answered"`.
+- **Deep Root Cause Diagnosis:**
+  - Single-letter option memory vs dynamic Moodle shuffling; string-only Auditor with no adversarial cross-family LLM debate; ungrounded prompts lacking lecture context; unguarded `-1` clear-choice radios + absent `summary.php` status airlock.
+- **The Concrete Surgical Fix:**
+  1. **Lecture & SLM Knowledge Harvester (`studypilot/agent/scribe.js`, `studypilot/content.js`):**
+     - Added `extractLectureDigest`, `extractSectionCode`, and `getCourseStorageKey` in `scribe.js`, persisted via `chrome.storage.local` (`sp_course_kb_<course>`) in `content.js` and injected into quiz prompts matching chapter section codes/keywords.
+  2. **True 3-Role Adversarial AI Council (`studypilot/background.js`, `studypilot/agent/scholar.js`, `studypilot/agent/auditor.js`, `studypilot/popup.html`, `studypilot/popup.js`):**
+     - Added Cerebras (`CEREBRAS_MODELS`), cooldown cache `modelCooldowns` on 400/401/404/429, cross-family Adversarial Auditor AI critique + Supreme Arbiter tie-breaker, raised Scholar timeout to `28000ms`, wired all 6 sync keys in `content.js` and `hud-ui.js`, and replaced silent `'a'` baseline guessing with explicit `{ failed: true, selectedKey: null }` halts.
+  3. **Shuffle-Proof Semantic Mastermind (`studypilot/agent/mastermind.js`, `studypilot/content.js`):**
+     - Added content-addressed `selectionMeta` (`questionSig` + normalized `selectedText`), pre-solve `extractConstraints()` to lock proven answers and pass disproven `excludedOptionTexts` into Scholar/Auditor, and AI preference in Step 5a/5b/6.
+  4. **4-Gate Zero-Blank Airlock (`studypilot/agent/scribe.js`, `studypilot/agent/sentry.js`, `studypilot/agent/inspector.js`, `studypilot/content.js`):**
+     - Excluded `value="-1"` clear-choice radios in Scribe & Inspector, supported `<select>` & `text` inputs + multi-checkboxes in Sentry without double-toggle or fake `input.checked = true`, checked `actuateSelection` return booleans, and added `Inspector.verifySummaryAllAnswered` Gate 4 check on `summary.php`.
+- **Hard-Won Engineering Experience & Rules:**
+  - **Rule (Exclude Moodle `value="-1"` Before Checking Completion):** Moodle's hidden default-checked clear-choice radio makes `input[type="radio"]:checked` permanently true on unattempted MCQs; every DOM parser and pre-submit gate must explicitly reject `value="-1"` and `.qtype_multichoice_clearchoice`.
+  - **Rule (Fail Loudly Instead of Guessing `'a'`):** Never let an API outage or timeout degrade into picking option `'a'` silently; propagate `{ failed: true }` through Auditor and halt before burning attempts.
+  - **Rule (Content-Addressed Quiz Memory & Lecture Grounding):** Store retry history by `(questionSig, normalizedOptionText)` and capture `#region-main` lecture notes as primary RAG context so shuffled Moodle quizzes never corrupt deduction tables.
+- **Status:** Complete. **63 / 63 Vitest tests passing**, `npx tsc --noEmit` **0 errors**, `node --check` clean on all `.js` files in `studypilot/`, repackaged `studypilot-extension.zip` (**96.0 KB**), committed & pushed to `origin/main`.

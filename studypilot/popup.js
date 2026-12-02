@@ -8,13 +8,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const toggleAutoAdvance = document.getElementById('toggle-auto-advance');
   const inputGroq = document.getElementById('input-groq-key');
   const inputGemini = document.getElementById('input-gemini-key');
+  const inputCerebras = document.getElementById('input-cerebras-key');
   const btnLaunch = document.getElementById('btn-launch-hud');
   const btnSave = document.getElementById('btn-save');
   const statusEl = document.getElementById('save-status');
 
   // 1. Load preferences
   chrome.storage.sync.get(
-    ['sp_speed_mode', 'sp_auto_submit', 'sp_auto_advance', 'sp_groq_key', 'sp_gemini_key'],
+    ['sp_speed_mode', 'sp_auto_submit', 'sp_auto_advance', 'sp_groq_key', 'sp_gemini_key', 'sp_cerebras_key'],
     (res) => {
       const mode = (res && res.sp_speed_mode) || 'humanized';
       speedInputs.forEach((r) => {
@@ -25,6 +26,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (toggleAutoAdvance) toggleAutoAdvance.checked = (res && typeof res.sp_auto_advance !== 'undefined') ? res.sp_auto_advance === true : true;
       if (inputGroq && res && res.sp_groq_key) inputGroq.value = res.sp_groq_key;
       if (inputGemini && res && res.sp_gemini_key) inputGemini.value = res.sp_gemini_key;
+      if (inputCerebras && res && res.sp_cerebras_key) inputCerebras.value = res.sp_cerebras_key;
     }
   );
 
@@ -85,7 +87,8 @@ document.addEventListener('DOMContentLoaded', () => {
         sp_auto_submit: toggleAutoSubmit ? toggleAutoSubmit.checked : false,
         sp_auto_advance: toggleAutoAdvance ? toggleAutoAdvance.checked : false,
         sp_groq_key: inputGroq ? inputGroq.value.trim() : '',
-        sp_gemini_key: inputGemini ? inputGemini.value.trim() : ''
+        sp_gemini_key: inputGemini ? inputGemini.value.trim() : '',
+        sp_cerebras_key: inputCerebras ? inputCerebras.value.trim() : ''
       };
 
       chrome.storage.sync.set(payload, () => {

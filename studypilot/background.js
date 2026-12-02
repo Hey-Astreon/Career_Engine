@@ -7,11 +7,14 @@
  * - Serves shadow CSS for isolated glassmorphic HUD
  */
 
-// Global runtime state
+// Global runtime state & endpoint cooldown registry
 let geminiQuotaExhaustedUntil = 0;
 let nvidiaQuotaExhaustedUntil = 0;
+let cerebrasQuotaExhaustedUntil = 0;
 let groqModelIndex = 0;
+const modelCooldowns = new Map(); // "provider:model" -> unblock timestamp (ms)
 const GROQ_MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
+const CEREBRAS_MODELS = ['qwen-3.8-27b', 'llama-3.3-70b'];
 const FRONTIER_GEMINI_MODELS = [
   'gemini-2.5-flash',
   'gemini-4-hydrogen',
@@ -385,48 +388,178 @@ function solveWithAcademicHeuristics(question, courseContext) {
   };
 }
 
-// 4. Multi-Provider Background AI Solver
-async function queryGemini(prompt, geminiKey, question, candidateEndpoints = FRONTIER_GEMINI_MODELS, markExhaustedOnFail = true) {
-  for (const modelName of candidateEndpoints) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${geminiKey}`;
-      const res = await fetchWithTimeout(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json', temperature: 0.0 }
-        })
-      }, 4500);
+function isModelOnCooldown(provider, modelName) {
+  const key = `${provider}:${modelName}`;
+  const until = modelCooldowns.get(key);
+  if (!until) return false;
+  if (Date.now() > until) {
+    modelCooldowns.delete(key);
+    return false;
+  }
+  return true;
+}
 
-      if (res.ok) {
-        const data = await res.json();
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text) {
-          const parsed = safeExtractJson(text);
-          if (parsed && parsed.selectedKey) {
-            const cleanKey = extractOptionLetter(parsed.selectedKey, question.options);
-            let altKey = extractOptionLetter(parsed.alternateKey, question.options);
-            if (!altKey || altKey === cleanKey) {
-              const other = (question.options || []).find(o => o.key.toLowerCase() !== cleanKey);
-              altKey = other ? other.key.toLowerCase() : (cleanKey === 'a' ? 'b' : 'a');
-            }
-            return {
-              selectedKey: cleanKey,
-              alternateKey: altKey,
-              reasoning: parsed.reasoning || `Solved via Google Gemini (${modelName}).`,
-              confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.98,
-              engine: `Google Gemini (${modelName})`
-            };
-          }
+function markModelCooldown(provider, modelName, status) {
+  // Cooldown 400/401/404 dead or rejected endpoints for 5m; 429 rate-limits for 45s.
+  const ttlMs = (status === 429) ? 45000 : 300000;
+  modelCooldowns.set(`${provider}:${modelName}`, Date.now() + ttlMs);
+}
+
+function normalizeSolvedResult(parsed, question, fallbackEngine, providerName) {
+  if (!parsed) return null;
+
+  if (question && question.questionType === 'select' && parsed.selectedMatches && typeof parsed.selectedMatches === 'object') {
+    return {
+      selectedKey: 'select',
+      selectedMatches: parsed.selectedMatches,
+      alternateKey: null,
+      reasoning: parsed.reasoning || `Solved matching question via ${fallbackEngine}.`,
+      confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.94,
+      provider: providerName,
+      engine: fallbackEngine
+    };
+  }
+
+  if (question && question.questionType === 'text' && parsed.selectedKey) {
+    return {
+      selectedKey: String(parsed.selectedKey).trim(),
+      alternateKey: null,
+      reasoning: parsed.reasoning || `Solved short-answer via ${fallbackEngine}.`,
+      confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.94,
+      provider: providerName,
+      engine: fallbackEngine
+    };
+  }
+
+  if (!parsed.selectedKey) return null;
+  const cleanKey = extractOptionLetter(parsed.selectedKey, question.options);
+  let altKey = extractOptionLetter(parsed.alternateKey, question.options);
+  if (!altKey || altKey === cleanKey) {
+    const other = (question.options || []).find(o => o.key.toLowerCase() !== cleanKey);
+    altKey = other ? other.key.toLowerCase() : (cleanKey === 'a' ? 'b' : 'a');
+  }
+
+  const selectedKeys = (question && question.isMultipleChoice && Array.isArray(parsed.selectedKeys))
+    ? parsed.selectedKeys.map(k => extractOptionLetter(k, question.options)).filter(Boolean)
+    : undefined;
+
+  return {
+    selectedKey: cleanKey,
+    selectedKeys,
+    alternateKey: altKey,
+    reasoning: parsed.reasoning || `Solved via ${fallbackEngine}.`,
+    confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.96,
+    provider: providerName,
+    engine: fallbackEngine
+  };
+}
+
+async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt, apiKey, timeoutMs = 4500, diagnostics = [] }) {
+  if (!apiKey) return null;
+  if (isModelOnCooldown(provider, modelName)) {
+    diagnostics.push(`${provider}/${modelName}:cooldown`);
+    return null;
+  }
+
+  try {
+    let url = '';
+    let headers = { 'Content-Type': 'application/json' };
+    let bodyObj = null;
+
+    if (provider === 'gemini' || provider === 'gemini-lite') {
+      url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+      const combinedPrompt = systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt;
+      bodyObj = {
+        contents: [{ parts: [{ text: combinedPrompt }] }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.0 }
+      };
+    } else if (provider === 'cerebras') {
+      url = 'https://api.cerebras.ai/v1/chat/completions';
+      headers['Authorization'] = `Bearer ${apiKey}`;
+      bodyObj = {
+        model: modelName,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt }
+        ],
+        response_format: { type: 'json_object' },
+        temperature: 0.0
+      };
+    } else if (provider === 'nvidia') {
+      url = 'https://integrate.api.nvidia.com/v1/chat/completions';
+      headers['Authorization'] = `Bearer ${apiKey}`;
+      bodyObj = {
+        model: modelName,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt }
+        ],
+        temperature: 0.0,
+        max_tokens: 400
+      };
+    } else {
+      // Groq
+      url = 'https://api.groq.com/openai/v1/chat/completions';
+      headers['Authorization'] = `Bearer ${apiKey}`;
+      bodyObj = {
+        model: modelName,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt }
+        ],
+        response_format: { type: 'json_object' },
+        temperature: 0.0
+      };
+    }
+
+    const res = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(bodyObj)
+    }, timeoutMs);
+
+    if (res.ok) {
+      const data = await res.json();
+      const rawContent = (provider === 'gemini' || provider === 'gemini-lite')
+        ? data.candidates?.[0]?.content?.parts?.[0]?.text
+        : (data.choices?.[0]?.message?.content || data.choices?.[0]?.message?.reasoning_content);
+      if (rawContent) {
+        const parsed = safeExtractJson(rawContent);
+        if (parsed) {
+          diagnostics.push(`${provider}/${modelName}:ok`);
+          return { parsed, provider, modelName };
         }
-      } else if (res.status === 429) {
-        console.warn(`[StudyPilot Background] Gemini (${modelName}) rate-limited (429). Trying next Gemini candidate...`);
-      } else {
-        console.warn(`[StudyPilot Background] Gemini (${modelName}) returned status: ${res.status}`);
       }
-    } catch (err) {
-      console.warn(`[StudyPilot Background] Gemini (${modelName}) error: ${err.message}`);
+      diagnostics.push(`${provider}/${modelName}:bad_json`);
+    } else {
+      diagnostics.push(`${provider}/${modelName}:${res.status}`);
+      if (res.status === 400 || res.status === 401 || res.status === 404 || res.status === 429) {
+        markModelCooldown(provider, modelName, res.status);
+      }
+      console.warn(`[StudyPilot Background] ${provider} (${modelName}) returned status: ${res.status}`);
+    }
+  } catch (err) {
+    diagnostics.push(`${provider}/${modelName}:err(${err.message || 'timeout'})`);
+    console.warn(`[StudyPilot Background] ${provider} (${modelName}) error: ${err.message}`);
+  }
+  return null;
+}
+
+// 4. Multi-Provider Background AI Solver
+async function queryGemini(prompt, geminiKey, question, candidateEndpoints = FRONTIER_GEMINI_MODELS, markExhaustedOnFail = true, diagnostics = []) {
+  for (const modelName of candidateEndpoints) {
+    const res = await invokeRawJsonCall({
+      provider: markExhaustedOnFail ? 'gemini' : 'gemini-lite',
+      modelName,
+      systemPrompt: '',
+      userPrompt: prompt,
+      apiKey: geminiKey,
+      timeoutMs: 4500,
+      diagnostics
+    });
+    if (res && res.parsed) {
+      const normalized = normalizeSolvedResult(res.parsed, question, `Google Gemini (${modelName})`, 'gemini');
+      if (normalized) return normalized;
     }
   }
 
@@ -437,107 +570,57 @@ async function queryGemini(prompt, geminiKey, question, candidateEndpoints = FRO
   return null;
 }
 
-async function queryNvidiaNim(prompt, nvidiaKey, question) {
+async function queryNvidiaNim(prompt, nvidiaKey, question, diagnostics = []) {
   for (const modelName of NVIDIA_MODELS) {
-    try {
-      const res = await fetchWithTimeout('https://integrate.api.nvidia.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${nvidiaKey}`
-        },
-        body: JSON.stringify({
-          model: modelName,
-          messages: [
-            { role: 'system', content: 'You are an academic computer science exam tutor. Return strictly valid JSON only: {"selectedKey": "...", "alternateKey": "...", "reasoning": "...", "confidence": 0.98}' },
-            { role: 'user', content: prompt }
-          ],
-          temperature: 0.0,
-          max_tokens: 350
-        })
-      }, 5000);
-
-      if (res.ok) {
-        const data = await res.json();
-        const content = data.choices?.[0]?.message?.content || data.choices?.[0]?.message?.reasoning_content;
-        if (content) {
-          const parsed = safeExtractJson(content);
-          if (parsed && parsed.selectedKey) {
-            const cleanKey = extractOptionLetter(parsed.selectedKey, question.options);
-            let altKey = extractOptionLetter(parsed.alternateKey, question.options);
-            if (!altKey || altKey === cleanKey) {
-              const other = (question.options || []).find(o => o.key.toLowerCase() !== cleanKey);
-              altKey = other ? other.key.toLowerCase() : (cleanKey === 'a' ? 'b' : 'a');
-            }
-            return {
-              selectedKey: cleanKey,
-              alternateKey: altKey,
-              reasoning: parsed.reasoning || `Solved via NVIDIA NIM (${modelName}).`,
-              confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.98,
-              engine: `NVIDIA NIM (${modelName})`
-            };
-          }
-        }
-      } else if (res.status === 429) {
-        console.warn(`[StudyPilot Background] NVIDIA NIM (${modelName}) rate-limited (429).`);
-      } else {
-        console.warn(`[StudyPilot Background] NVIDIA NIM (${modelName}) returned status: ${res.status}`);
-      }
-    } catch (err) {
-      console.warn(`[StudyPilot Background] NVIDIA NIM (${modelName}) error:`, err.message);
+    const res = await invokeRawJsonCall({
+      provider: 'nvidia',
+      modelName,
+      systemPrompt: 'You are an academic computer science exam tutor. Return strictly valid JSON only: {"selectedKey": "...", "alternateKey": "...", "reasoning": "...", "confidence": 0.98}',
+      userPrompt: prompt,
+      apiKey: nvidiaKey,
+      timeoutMs: 5000,
+      diagnostics
+    });
+    if (res && res.parsed) {
+      const normalized = normalizeSolvedResult(res.parsed, question, `NVIDIA NIM (${modelName})`, 'nvidia');
+      if (normalized) return normalized;
     }
   }
-
   return null;
 }
 
-async function queryGroqModel(prompt, groqKey, question, modelName) {
-  try {
-    const res = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${groqKey}`
-      },
-      body: JSON.stringify({
-        model: modelName,
-        messages: [
-          { role: 'system', content: 'You are an academic computer science exam tutor. Return strictly valid JSON only: {"selectedKey": "...", "alternateKey": "...", "reasoning": "...", "confidence": 0.98}' },
-          { role: 'user', content: prompt }
-        ],
-        response_format: { type: 'json_object' },
-        temperature: 0.0
-      })
-    }, 8000);
-
-    if (res.ok) {
-      const data = await res.json();
-      const content = data.choices?.[0]?.message?.content;
-      if (content) {
-        const parsed = safeExtractJson(content);
-        if (parsed && parsed.selectedKey) {
-          const cleanKey = extractOptionLetter(parsed.selectedKey, question.options);
-          let altKey = extractOptionLetter(parsed.alternateKey, question.options);
-          if (!altKey || altKey === cleanKey) {
-            const other = (question.options || []).find(o => o.key.toLowerCase() !== cleanKey);
-            altKey = other ? other.key.toLowerCase() : (cleanKey === 'a' ? 'b' : 'a');
-          }
-          return {
-            selectedKey: cleanKey,
-            alternateKey: altKey,
-            reasoning: parsed.reasoning || `Solved via Groq LPU (${modelName}).`,
-            confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.98,
-            engine: `Groq (${modelName})`
-          };
-        }
-      }
-    } else if (res.status === 429) {
-      console.warn(`[StudyPilot Background] Groq model (${modelName}) hit 8k TPM limit (429). Rotating to next model...`);
-    } else {
-      console.warn(`[StudyPilot Background] Groq (${modelName}) returned status: ${res.status}`);
+async function queryCerebras(prompt, cerebrasKey, question, diagnostics = []) {
+  if (!cerebrasKey || Date.now() <= cerebrasQuotaExhaustedUntil) return null;
+  for (const modelName of CEREBRAS_MODELS) {
+    const res = await invokeRawJsonCall({
+      provider: 'cerebras',
+      modelName,
+      systemPrompt: 'You are an academic computer science exam tutor. Return strictly valid JSON only: {"selectedKey": "...", "alternateKey": "...", "reasoning": "...", "confidence": 0.98}',
+      userPrompt: prompt,
+      apiKey: cerebrasKey,
+      timeoutMs: 4500,
+      diagnostics
+    });
+    if (res && res.parsed) {
+      const normalized = normalizeSolvedResult(res.parsed, question, `Cerebras (${modelName})`, 'cerebras');
+      if (normalized) return normalized;
     }
-  } catch (err) {
-    console.warn(`[StudyPilot Background] Groq (${modelName}) fetch error: ${err.message}`);
+  }
+  return null;
+}
+
+async function queryGroqModel(prompt, groqKey, question, modelName, diagnostics = []) {
+  const res = await invokeRawJsonCall({
+    provider: 'groq',
+    modelName,
+    systemPrompt: 'You are an academic computer science exam tutor. Return strictly valid JSON only: {"selectedKey": "...", "alternateKey": "...", "reasoning": "...", "confidence": 0.98}',
+    userPrompt: prompt,
+    apiKey: groqKey,
+    timeoutMs: 6000,
+    diagnostics
+  });
+  if (res && res.parsed) {
+    return normalizeSolvedResult(res.parsed, question, `Groq (${modelName})`, 'groq');
   }
   return null;
 }
@@ -593,8 +676,14 @@ async function queryGroqRotator(prompt, groqKey, question, userConfig = {}) {
   return null;
 }
 
-// 5. Dynamic Academic Curriculum & Subject Dispatcher (Phase 145.9)
-function buildSubjectPrompt(question, courseContext, marksHeader, optionsStr) {
+// 5. Dynamic Academic Curriculum & Subject Dispatcher (Phase 145.9 + v3.0 Grounded RAG & Council)
+function isOptionTextExcluded(optionText, excludedOptionTexts = []) {
+  if (!optionText || !Array.isArray(excludedOptionTexts) || excludedOptionTexts.length === 0) return false;
+  const norm = String(optionText).toLowerCase().replace(/\s+/g, ' ').trim();
+  return excludedOptionTexts.some(ex => String(ex || '').toLowerCase().replace(/\s+/g, ' ').trim() === norm);
+}
+
+function buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, userConfig = {}) {
   const combinedContext = `${courseContext || ''} ${question.questionText || ''}`.toLowerCase();
   
   let subjectHeader = `Course Subject: ${courseContext || 'Computer Science / BCA'}`;
@@ -750,98 +839,283 @@ function buildSubjectPrompt(question, courseContext, marksHeader, optionsStr) {
     domainRules = `   - Core Academic Rigor: Apply foundational computer science definitions, formal specification rules, and first-principles logic.`;
   }
 
-  return `${subjectHeader}
-${marksHeader}Question: ${question.questionText}
-Options:
-${optionsStr}
+  const lectureBlock = userConfig && userConfig.lectureDigest
+    ? `\n=== COURSE LECTURE & STUDY MATERIAL EXCERPT (PRIMARY SOURCE) ===\n${userConfig.lectureDigest}\n`
+    : '';
 
-Solve this academic multiple-choice question according to ${textbookAuthority}.
-ACADEMIC PRINCIPLES & SYLLABUS:
-${domainRules}
+  const excludedBlock = userConfig && Array.isArray(userConfig.excludedOptionTexts) && userConfig.excludedOptionTexts.length > 0
+    ? `\n=== EMPIRICALLY DISPROVEN OPTIONS (CONFIRMED WRONG BY LMS GRADING — DO NOT SELECT) ===\n${userConfig.excludedOptionTexts.map(t => `- "${t}"`).join('\n')}\nChoose strictly from the remaining valid options.\n`
+    : '';
 
-INSTRUCTIONS:
-1. Academic Authority: Select the option that reflects the exact standard definition and technical truth taught in accredited university courses.
-2. Mental Compiler Protocol (Strict for Java Code Snippets):
-   - PASS 1: SYNTACTIC & COMPILER AUDIT: Check if an interface is instantiated via 'new InterfaceName()', if interface variables are mutated, if interface static methods are invoked via instance references ('obj.staticMethod()'), or if implemented interface methods reduce visibility from public. If ANY compiler rule is broken, you MUST select "Compiler error" or "Compile-time error" immediately! Do not guess runtime outputs.
-   - PASS 2: RUNTIME EXCEPTION AUDIT: Check for uncaught NullPointerException, ArithmeticException (/ by zero), or ArrayIndexOutOfBoundsException.
-   - PASS 3: EXECUTION TRACE: Only if Pass 1 & Pass 2 are clean, trace code execution to determine printed output.
-3. Negative Constraints: If the question asks for 'NOT', 'EXCEPT', 'FALSE', or 'INCORRECT', select the single statement that is factually invalid.
-4. Composite Options: If choices include 'Both', 'All of the above', 'None of the above', or combinations like 'Both C & E', select the composite option if all constituent statements are factually verified!
-5. Response Format: Return strictly valid JSON with keys:
+  let responseSchema = `5. Response Format: Return strictly valid JSON with keys:
    - "selectedKey": lowercase letter of the chosen option (e.g. "a", "b", "c", "d", "e", "f")
    - "alternateKey": lowercase letter of the second-best plausible option
    - "reasoning": 1-2 sentence concise technical explanation citing the principle
    - "confidence": numeric value between 0.0 and 1.0 (e.g. 0.98)
 Return strictly valid JSON with keys: "selectedKey", "alternateKey", "reasoning", "confidence".`;
+
+  if (question && question.questionType === 'text') {
+    responseSchema = `5. Response Format: This is a short-answer/numerical question with no option letters. Return strictly valid JSON:
+   - "selectedKey": the exact concise answer string or number
+   - "reasoning": 1-2 sentence concise technical explanation
+   - "confidence": numeric value between 0.0 and 1.0`;
+  } else if (question && question.questionType === 'select' && Array.isArray(question.selectControls)) {
+    const controlsDesc = question.selectControls.map(sc =>
+      `Row ${sc.index}: choices = [${sc.choices.map(c => `${c.value}="${c.text}"`).join(', ')}]`
+    ).join('\n');
+    responseSchema = `5. Response Format: This is a dropdown matching question:\n${controlsDesc}\nReturn strictly valid JSON:
+   - "selectedMatches": object mapping row index (e.g. "0", "1") to chosen option value or exact choice text
+   - "reasoning": 1-2 sentence concise explanation
+   - "confidence": numeric value between 0.0 and 1.0`;
+  } else if (question && question.isMultipleChoice) {
+    responseSchema = `5. Response Format: This question uses checkboxes (multiple selections may apply). Return strictly valid JSON:
+   - "selectedKeys": array of ALL correct lowercase option letters (e.g. ["a", "c"])
+   - "selectedKey": primary lowercase letter
+   - "alternateKey": fallback letter
+   - "reasoning": 1-2 sentence explanation
+   - "confidence": numeric value between 0.0 and 1.0`;
+  }
+
+  return `${subjectHeader}
+${marksHeader}${lectureBlock}${excludedBlock}Question: ${question.questionText}
+Options:
+${optionsStr}
+
+Solve this academic question according to ${textbookAuthority}.
+ACADEMIC PRINCIPLES & SYLLABUS:
+${domainRules}
+
+INSTRUCTIONS:
+1. Blind-First Grounded Reasoning: First read the Course Lecture Material Excerpt (if present) and the Question carefully to derive the exact taught answer BEFORE scanning the options. Prefer the exact Amity textbook/SLM definition if it differs from generic web material.
+2. Mental Compiler Protocol (Strict for Java Code Snippets):
+   - PASS 1: SYNTACTIC & COMPILER AUDIT: Check if an interface is instantiated via 'new InterfaceName()', if interface variables are mutated, if interface static methods are invoked via instance references ('obj.staticMethod()'), or if implemented interface methods reduce visibility from public. If ANY compiler rule is broken, select "Compiler error" or "Compile-time error" immediately!
+   - PASS 2: RUNTIME EXCEPTION AUDIT: Check for NullPointerException, ArithmeticException (/ by zero), or ArrayIndexOutOfBoundsException.
+   - PASS 3: EXECUTION TRACE: Only if Pass 1 & Pass 2 are clean, trace code execution to determine output.
+3. Negative Constraints: If the question asks for 'NOT', 'EXCEPT', 'FALSE', or 'INCORRECT', select the single statement that is factually invalid.
+4. Composite Options: If choices include 'Both', 'All of the above', 'None of the above', or combinations like 'Both C & E', select the composite option if all constituent statements are factually verified!
+${responseSchema}`;
+}
+
+function getProviderSlots(userConfig = {}) {
+  return [
+    { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 5500 },
+    { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: userConfig.cerebrasApiKey || '', timeoutMs: 4500 },
+    { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 4500 },
+    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 5000 },
+    { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB), timeoutMs: 4500 }
+  ].filter(slot => Boolean(slot.apiKey));
+}
+
+async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagnostics, excludeProvider = null, excludeModel = null) {
+  const ordered = excludeProvider
+    ? [
+        ...slots.filter(s => s.provider !== excludeProvider),
+        ...slots.filter(s => s.provider === excludeProvider)
+      ]
+    : slots;
+
+  for (const slot of ordered) {
+    for (const modelName of slot.models) {
+      if (excludeProvider === slot.provider && excludeModel === modelName) continue;
+      const res = await invokeRawJsonCall({
+        provider: slot.provider,
+        modelName,
+        systemPrompt,
+        userPrompt,
+        apiKey: slot.apiKey,
+        timeoutMs: slot.timeoutMs,
+        diagnostics
+      });
+      if (res && res.parsed) {
+        return res;
+      }
+    }
+  }
+  return null;
 }
 
 async function executeBackgroundAiSolve(question, courseContext, userConfig = {}) {
-  const optionsPayload = (question.options || []).map(o => ({ key: o.key, text: o.cleanText }));
-  const optionsStr = optionsPayload.map(o => `(${o.key}) ${o.text}`).join('\n');
+  const options = Array.isArray(question.options) ? question.options : [];
+  const excludedTexts = Array.isArray(userConfig.excludedOptionTexts) ? userConfig.excludedOptionTexts : [];
+
+  // Filter valid non-excluded option texts when presenting options or verifying choice
+  const optionsPayload = options.map(o => ({ key: o.key, text: o.cleanText }));
+  const optionsStr = optionsPayload.length > 0
+    ? optionsPayload.map(o => `(${o.key}) ${o.text}${isOptionTextExcluded(o.text, excludedTexts) ? ' [EMPIRICALLY DISPROVEN — DO NOT PICK]' : ''}`).join('\n')
+    : '(Short-answer / non-MCQ prompt)';
   const marksHeader = (question.marks && question.marks >= 2) ? `[Worth ${question.marks} Marks — High-Stakes Assessment Question]\n` : '';
 
-  const prompt = buildSubjectPrompt(question, courseContext, marksHeader, optionsStr);
-
-  let result = null;
-
-  // PRIORITY 1: Groq LPU Multi-Model Rotator (<0.8s latency: 120B + Qwen 27B Dual Consensus)
-  const groqKey = userConfig.groqApiKey || unmaskKey(GROQ_BLOB);
-  if (groqKey) {
-    result = await queryGroqRotator(prompt, groqKey, question, userConfig);
-  }
-
-  // PRIORITY 2: Frontier Google Gemini (Gemini 2.5 Flash -> 3.6 Flash -> 3.8 Flash)
-  if (!result) {
-    const geminiKey = userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB);
-    if (geminiKey && Date.now() > geminiQuotaExhaustedUntil) {
-      result = await queryGemini(prompt, geminiKey, question, FRONTIER_GEMINI_MODELS, true);
-    }
-  }
-
-  // PRIORITY 3: NVIDIA NIM Frontier (Minimax M3.1 Flash -> Nemotron 3.5 Lightning 30B, 5s timeout)
-  if (!result) {
-    const nvidiaKey = userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB);
-    if (nvidiaKey && Date.now() > nvidiaQuotaExhaustedUntil) {
-      result = await queryNvidiaNim(prompt, nvidiaKey, question);
-    }
-  }
-
-  // PRIORITY 4: Exponential Backoff on High-Stakes OR Lite Gemini Fallback
-  if (!result && userConfig.isHighStakes) {
-    console.warn('[StudyPilot Cascade] High-Stakes question AI cascade missed. Performing 1.5s backoff retry...');
-    await new Promise(r => setTimeout(r, 1500));
-    const geminiKey = userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB);
-    if (geminiKey) {
-      result = await queryGemini(prompt, geminiKey, question, FRONTIER_GEMINI_MODELS, false);
-    }
-    if (!result && groqKey) {
-      result = await queryGroqRotator(prompt, groqKey, question, userConfig);
-    }
-    if (!result) {
-      const nvidiaKey = userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB);
-      if (nvidiaKey) {
-        result = await queryNvidiaNim(prompt, nvidiaKey, question);
+  // 0. Check deterministic Academic Knowledge Engine ONLY if verified & not excluded by Mastermind
+  if (question.questionType !== 'text' && question.questionType !== 'select') {
+    const deterministic = solveWithAcademicHeuristics(question, courseContext);
+    if (deterministic && deterministic.engine === 'Academic Knowledge Engine') {
+      const matchedOpt = options.find(o => o.key.toLowerCase() === String(deterministic.selectedKey).toLowerCase());
+      if (matchedOpt && !isOptionTextExcluded(matchedOpt.cleanText, excludedTexts)) {
+        return {
+          ...deterministic,
+          provider: 'knowledge-engine',
+          councilOutcome: 'knowledge-engine'
+        };
       }
     }
   }
 
-  if (!result) {
-    const geminiKey = userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB);
-    if (geminiKey) {
-      result = await queryGemini(prompt, geminiKey, question, LITE_GEMINI_MODELS, false);
+  const prompt = buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, userConfig);
+  const diagnostics = [];
+  const slots = getProviderSlots(userConfig);
+
+  // Stage 1: Blind-First Scholar Solve across live providers
+  const scholarSystem = 'You are Agent 2 (Scholar), an elite university computer science solver. Derive the answer rigorously before picking the matching option. Return strictly valid JSON.';
+  const scholarRaw = await runFirstAvailableProvider(slots, scholarSystem, prompt, diagnostics);
+  let primary = scholarRaw
+    ? normalizeSolvedResult(scholarRaw.parsed, question, `${scholarRaw.provider} (${scholarRaw.modelName})`, scholarRaw.provider)
+    : null;
+
+  // Enforce excludedOptionTexts safety if Scholar ignored a disproven choice
+  if (primary && options.length > 0 && question.questionType !== 'text') {
+    const pickedOpt = options.find(o => o.key.toLowerCase() === String(primary.selectedKey).toLowerCase());
+    if (pickedOpt && isOptionTextExcluded(pickedOpt.cleanText, excludedTexts)) {
+      const surviving = options.find(o => !isOptionTextExcluded(o.cleanText, excludedTexts));
+      if (surviving) {
+        primary.selectedKey = surviving.key.toLowerCase();
+      }
     }
   }
 
-  if (result) {
-    return result;
+  // Fallback high-stakes retry once after short backoff if transient rate-limit occurred
+  if (!primary && userConfig.isHighStakes) {
+    console.warn('[StudyPilot Cascade] High-Stakes question AI cascade missed. Performing 1.2s backoff retry...');
+    await new Promise(r => setTimeout(r, 1200));
+    const retryRaw = await runFirstAvailableProvider(slots, scholarSystem, prompt, diagnostics);
+    primary = retryRaw
+      ? normalizeSolvedResult(retryRaw.parsed, question, `${retryRaw.provider} (${retryRaw.modelName})`, retryRaw.provider)
+      : null;
   }
 
-  // PRIORITY 5: Emergency Zero-Network Offline Failsafe (ONLY if all frontier AI APIs are completely unreachable)
-  console.warn('[StudyPilot Cascade] All Frontier AI providers exhausted or offline. Engaging zero-network academic fallback.');
-  const emergencyFallback = solveWithAcademicHeuristics(question, courseContext);
-  emergencyFallback.engine = 'Academic Emergency Fallback';
-  emergencyFallback.confidence = 0.50;
-  return emergencyFallback;
+  if (!primary) {
+    // NO silent guessing ('a') — fail loudly with full diagnostics!
+    return {
+      failed: true,
+      selectedKey: null,
+      alternateKey: null,
+      confidence: 0,
+      reasoning: `All AI providers failed or timed out (${diagnostics.slice(-4).join(', ') || 'no active keys'}). Refusing to guess blindly.`,
+      error: `AI Cascade Unavailable [${diagnostics.join(', ')}]`,
+      providerDiagnostics: diagnostics,
+      engine: 'AI Cascade Unavailable'
+    };
+  }
+
+  // Stage 2: Cross-Family Adversarial Auditor AI Review (skip duplicate call ONLY for simple high-volume >15q assessments when 1 provider left & already high confidence)
+  const isMCQ = question.questionType !== 'text' && question.questionType !== 'select' && options.length > 0;
+  if (isMCQ && scholarRaw) {
+    const chosenOpt = options.find(o => o.key.toLowerCase() === primary.selectedKey);
+    const lectureSection = userConfig.lectureDigest ? `Lecture Material Excerpt:\n${userConfig.lectureDigest}\n\n` : '';
+    const excludedNote = excludedTexts.length > 0 ? `Empirically Disproven Options (MUST NOT BE PICKED): ${excludedTexts.join(' | ')}\n` : '';
+
+    const auditPrompt = `${lectureSection}${excludedNote}Question: ${question.questionText}
+Options:
+${optionsStr}
+
+Candidate Answer by Scholar: (${primary.selectedKey}) ${chosenOpt ? chosenOpt.cleanText : ''}
+Scholar Reasoning: "${primary.reasoning}"
+
+Your Role (Agent 3 — Adversarial Devil's Advocate):
+Critically try to DISPROVE Scholar's choice. Check:
+1. Does the Question contain a negative trap (NOT / EXCEPT / FALSE / INCORRECT) that Scholar inverted?
+2. Is there a Java syntax / compiler error or missing constraint (e.g. 'new Interface()', private vs public, static call)?
+3. Are TWO options actually true so a composite option ('Both', 'All of the above', 'Both C & E') beats a partial single answer?
+4. Does the Course Lecture Excerpt contradict Scholar's answer?
+5. Is the chosen option in the Disproven list?
+
+Return strictly valid JSON:
+{"verdict": "approve" or "challenge", "selectedKey": "<key if approve or strictly better key if challenge>", "critique": "<1 concise sentence>", "confidence": 0.98}`;
+
+    const auditorRaw = await runFirstAvailableProvider(
+      slots,
+      'You are Agent 3 (Adversarial Exam Auditor). Challenge weak reasoning ruthlessly. Return strictly valid JSON.',
+      auditPrompt,
+      diagnostics,
+      scholarRaw.provider,
+      scholarRaw.modelName
+    );
+
+    if (auditorRaw && auditorRaw.parsed) {
+      const aParsed = auditorRaw.parsed;
+      const auditorKey = extractOptionLetter(aParsed.selectedKey, options);
+      const auditorOpt = options.find(o => o.key.toLowerCase() === auditorKey);
+      const auditorPickValid = Boolean(auditorOpt && !isOptionTextExcluded(auditorOpt.cleanText, excludedTexts));
+      const explicitChallenge = String(aParsed.verdict || '').toLowerCase() === 'challenge';
+      const auditorAgreed = aParsed.verdict
+        ? (!explicitChallenge && auditorKey === primary.selectedKey)
+        : (auditorKey === primary.selectedKey);
+
+      if (auditorAgreed) {
+        primary.confidence = Math.max(primary.confidence, 0.99);
+        primary.councilOutcome = 'consensus';
+        primary.auditorCritique = aParsed.critique || 'Verified independently by Adversarial Auditor.';
+        primary.engine = `AI Council (${scholarRaw.provider} + ${auditorRaw.provider})`;
+      } else if (auditorPickValid && auditorKey !== primary.selectedKey) {
+        primary.alternateKey = auditorKey;
+        const critiqueText = aParsed.critique || aParsed.reasoning || `Auditor favored (${auditorKey}).`;
+
+        // Stage 3: Supreme Arbiter Side-by-Side Debate Judge
+        const arbiterPrompt = `${lectureSection}Question: ${question.questionText}
+Options:
+${optionsStr}
+
+Debate Case A — Option (${primary.selectedKey}) "${chosenOpt ? chosenOpt.cleanText : ''}":
+${primary.reasoning}
+
+Debate Case B — Option (${auditorKey}) "${auditorOpt ? auditorOpt.cleanText : ''}":
+${critiqueText}
+
+As Supreme Arbiter, judge Case A vs Case B strictly by textbook accuracy, negative constraints, and Lecture Material Excerpt.
+Return strictly valid JSON: {"winnerKey": "${primary.selectedKey}" or "${auditorKey}", "reasoning": "<concise final verdict>", "confidence": 0.99}`;
+
+        const arbiterRaw = await runFirstAvailableProvider(
+          slots,
+          'You are the Supreme Academic Arbiter judging a dispute between Solver and Auditor. Return strictly valid JSON.',
+          arbiterPrompt,
+          diagnostics,
+          auditorRaw.provider,
+          auditorRaw.modelName
+        );
+
+        if (arbiterRaw && arbiterRaw.parsed) {
+          const wRaw = arbiterRaw.parsed.winnerKey || arbiterRaw.parsed.selectedKey;
+          const winnerKey = wRaw ? extractOptionLetter(wRaw, options) : primary.selectedKey;
+          const winnerOpt = options.find(o => o.key.toLowerCase() === winnerKey);
+          if (winnerOpt && !isOptionTextExcluded(winnerOpt.cleanText, excludedTexts)) {
+            const loserKey = winnerKey === primary.selectedKey ? auditorKey : primary.selectedKey;
+            primary.selectedKey = winnerKey;
+            primary.alternateKey = loserKey;
+            primary.reasoning = arbiterRaw.parsed.reasoning || critiqueText;
+            primary.confidence = typeof arbiterRaw.parsed.confidence === 'number' ? arbiterRaw.parsed.confidence : 0.99;
+            primary.councilOutcome = 'arbiter';
+            primary.auditorCritique = critiqueText;
+            primary.engine = `AI Arbiter (${arbiterRaw.provider})`;
+          }
+        } else {
+          // If Arbiter unavailable and Auditor explicitly identified a compiler error missed by Scholar, prefer Auditor
+          if (/compiler\s*error|compile-time\s*error|negative constraint/i.test(critiqueText) && !/compiler\s*error/i.test(primary.reasoning || '')) {
+            const oldKey = primary.selectedKey;
+            primary.selectedKey = auditorKey;
+            primary.alternateKey = oldKey;
+            primary.reasoning = critiqueText;
+            primary.councilOutcome = 'auditor-override';
+            primary.engine = `AI Auditor Override (${auditorRaw.provider})`;
+          } else {
+            primary.councilOutcome = 'split-keep-primary';
+            primary.auditorCritique = critiqueText;
+          }
+        }
+      }
+    }
+  }
+
+  primary.providerDiagnostics = diagnostics;
+  return primary;
 }
 
 // 5. Message listener for Shadow CSS and API Proxying
@@ -862,12 +1136,21 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
       const { question, courseContext, config } = request.payload || {};
       executeBackgroundAiSolve(question, courseContext, config)
         .then((result) => {
-          sendResponse({ success: true, result });
+          sendResponse({ success: !result.failed, result });
         })
         .catch((err) => {
           console.error('[StudyPilot Background] Swarm solve error:', err);
-          const fallback = solveWithAcademicHeuristics(question, courseContext);
-          sendResponse({ success: true, result: fallback });
+          sendResponse({
+            success: false,
+            error: err.message || 'Background solve failed',
+            result: {
+              failed: true,
+              selectedKey: null,
+              confidence: 0,
+              reasoning: err.message || 'Background solve threw unexpected exception.',
+              engine: 'AI Cascade Unavailable'
+            }
+          });
         });
       return true; // async response
     }
@@ -885,6 +1168,7 @@ if (typeof module !== 'undefined' && module.exports) {
     buildSubjectPrompt,
     executeBackgroundAiSolve,
     GROQ_MODELS,
+    CEREBRAS_MODELS,
     FRONTIER_GEMINI_MODELS,
     LITE_GEMINI_MODELS,
     NVIDIA_MODELS

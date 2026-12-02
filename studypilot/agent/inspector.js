@@ -25,8 +25,10 @@
   'use strict';
 
   /**
-   * Pillar 1: Pre-Submission 100% Radio Verification
-   * Audits every question on the page to guarantee zero unanswered questions.
+   * Pillar 1: Pre-Submission 100% Real-Selection Verification
+   * Audits every question container on attempt.php.
+   * CRITICAL GATE 1: Excludes Moodle's hidden "Clear my choice / Not answered" radio (value="-1")
+   * and verifies real DOM state (.checked / live .value / <select> selection).
    */
   function verifyAllQuestionsAttempted(doc = document) {
     const questionNodes = Array.from(
@@ -40,16 +42,52 @@
       const qnoEl = node.querySelector('.info .no, .qno, h3.no');
       const qNum = qnoEl ? qnoEl.textContent.replace(/[^0-9]/g, '') : String(index + 1);
 
-      // Check for checked radio, checked checkbox, or filled text input
-      const checkedInput = node.querySelector(
-        'input[type="radio"]:checked, input[type="checkbox"]:checked, input[type="text"]:not([value=""])'
-      );
+      let isAttempted = false;
+      let checkedInput = null;
 
-      // Also check Boost/Bootstrap checked class states or aria-checked
-      const isChecked = Boolean(checkedInput) || 
-                        Boolean(node.querySelector('.checked, [aria-checked="true"], input:checked'));
+      if (typeof node.querySelectorAll === 'function') {
+        const radiosAndChecks = Array.from(node.querySelectorAll('input[type="radio"], input[type="checkbox"]'))
+          .filter(inp => {
+            const val = inp.value !== undefined && inp.value !== null ? String(inp.value).trim() : '';
+            const inClear = typeof inp.closest === 'function' && inp.closest('.qtype_multichoice_clearchoice');
+            return val !== '-1' && !inClear && !inp.disabled;
+          });
+        const realChecked = radiosAndChecks.find(inp => Boolean(inp.checked));
+        if (realChecked) {
+          isAttempted = true;
+          checkedInput = realChecked;
+        } else if (radiosAndChecks.length === 0) {
+          // Check text/numerical inputs (live .value property!) or dropdown selects
+          const textInputs = Array.from(node.querySelectorAll('input[type="text"], textarea')).filter(el => !el.disabled);
+          if (textInputs.length > 0) {
+            isAttempted = textInputs.some(el => String(el.value || '').trim().length > 0);
+            checkedInput = textInputs.find(el => String(el.value || '').trim().length > 0) || null;
+          } else {
+            const selects = Array.from(node.querySelectorAll('.answer select, select')).filter(s => !s.disabled);
+            if (selects.length > 0) {
+              isAttempted = selects.every(s => s.value !== undefined && s.value !== null && String(s.value).trim() !== '' && String(s.value).trim() !== '0');
+              checkedInput = isAttempted ? selects[0] : null;
+            }
+          }
+        }
+      } else {
+        // Lightweight mock fallback: explicitly filter out value="-1" and loose UI icon classes
+        const candidate = node.querySelector(
+          'input[type="radio"]:checked:not([value="-1"]), input[type="checkbox"]:checked'
+        );
+        if (candidate && String(candidate.value || '') !== '-1') {
+          isAttempted = true;
+          checkedInput = candidate;
+        } else {
+          const textCandidate = node.querySelector('input[type="text"], textarea');
+          if (textCandidate && String(textCandidate.value || '').trim().length > 0) {
+            isAttempted = true;
+            checkedInput = textCandidate;
+          }
+        }
+      }
 
-      if (!isChecked) {
+      if (!isAttempted) {
         unattempted.push({
           questionNumber: parseInt(qNum, 10) || index + 1,
           node
@@ -70,6 +108,40 @@
       isAllAttempted: unattempted.length === 0,
       unattemptedQuestions: unattempted,
       verifiedQuestions: verified
+    };
+  }
+
+  /**
+   * Gate 4 Airlock: Verifies Moodle's summary.php status table BEFORE "Submit all and finish".
+   * If ANY row indicates "Not yet answered" or "Incomplete answer", blocks auto-submission.
+   */
+  function verifySummaryAllAnswered(doc = document) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') {
+      return { isAllAnswered: true, unansweredRows: [], totalRows: 0 };
+    }
+    const rows = Array.from(doc.querySelectorAll('.quizsummaryofattempt tbody tr, table.quizsummaryofattempt tr, .generaltable tbody tr'));
+    const unansweredRows = [];
+    let checkedRows = 0;
+
+    rows.forEach((tr) => {
+      const txt = (tr.innerText || tr.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!txt) return;
+      // Ignore header rows that lack a status
+      if (/^question\s+status/i.test(txt)) return;
+      checkedRows++;
+      if (/\b(?:not\s*yet\s*answered|incomplete\s*answer|not\s*complete)\b/i.test(txt)) {
+        const qMatch = txt.match(/^\s*(\d+)/);
+        unansweredRows.push({
+          questionNumber: qMatch ? parseInt(qMatch[1], 10) : checkedRows,
+          rawText: txt
+        });
+      }
+    });
+
+    return {
+      isAllAnswered: unansweredRows.length === 0,
+      unansweredRows,
+      totalRows: checkedRows
     };
   }
 
@@ -294,6 +366,7 @@
 
   return {
     verifyAllQuestionsAttempted,
+    verifySummaryAllAnswered,
     getAssessmentStakes,
     auditCourseCurriculum
   };

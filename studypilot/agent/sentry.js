@@ -33,9 +33,130 @@
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
+  function dispatchControlEvents(el) {
+    if (typeof Event !== 'undefined' && typeof el.dispatchEvent === 'function') {
+      try {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch (e) {}
+    }
+  }
+
+  async function actuateSingleRadioOrCheckbox(input, label, desiredChecked = true) {
+    try {
+      if (typeof input.scrollIntoView === 'function') {
+        input.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    } catch (e) {}
+
+    try {
+      if (typeof input.focus === 'function') input.focus();
+
+      // Step 1: Click input directly (never also click a wrapping <label> unless input is still unchanged,
+      // because clicking a wrapping <label> after input.click() toggles checkboxes/radios twice!)
+      if (typeof input.click === 'function') {
+        try { input.click(); } catch (e) {}
+      }
+
+      // Step 2: Only try label click if input state did not flip AND label does not wrap input
+      const labelWrapsInput = Boolean(label && typeof label.contains === 'function' && label.contains(input));
+      if (Boolean(input.checked) !== desiredChecked && label && label !== input && !labelWrapsInput) {
+        if (typeof MouseEvent !== 'undefined' && typeof label.dispatchEvent === 'function') {
+          try {
+            label.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            label.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+          } catch (e) {}
+        }
+        if (typeof label.click === 'function') {
+          try { label.click(); } catch (e) {}
+        }
+      }
+
+      // Trigger Moodle's AJAX auto-save listeners cleanly without fabricating checked state on failure
+      if (Boolean(input.checked) === desiredChecked) {
+        dispatchControlEvents(input);
+      }
+
+      if (typeof input.blur === 'function') input.blur();
+      return Boolean(input.checked) === desiredChecked;
+    } catch (err) {
+      return false;
+    }
+  }
+
   async function actuateSelection(question, verifiedAnswer, speedMode = 'humanized') {
-    if (!verifiedAnswer || !verifiedAnswer.selectedKey || !question || !Array.isArray(question.options) || question.options.length === 0) {
-      console.warn(`[Sentry] Skipping actuation for question ${question ? question.id : 'unknown'}: missing selectedKey or options.`);
+    if (!verifiedAnswer || !question) {
+      console.warn('[Sentry] Skipping actuation: missing question or verifiedAnswer.');
+      return false;
+    }
+
+    const delay = calculatePacingDelay(speedMode);
+
+    // Type A: Short-answer / numerical text input
+    if (question.questionType === 'text' && question.textInputElement) {
+      const answerVal = verifiedAnswer.selectedKey ? String(verifiedAnswer.selectedKey).trim() : '';
+      if (!answerVal) return false;
+      await sleep(delay);
+      const inp = question.textInputElement;
+      try {
+        if (typeof inp.focus === 'function') inp.focus();
+        inp.value = answerVal;
+        dispatchControlEvents(inp);
+        if (typeof inp.blur === 'function') inp.blur();
+        return String(inp.value || '').trim().length > 0;
+      } catch (err) {
+        console.error('[Sentry] Failed text actuation:', err);
+        return false;
+      }
+    }
+
+    // Type B: Dropdown matching (<select>)
+    if (question.questionType === 'select' && Array.isArray(question.selectControls) && question.selectControls.length > 0) {
+      const matches = verifiedAnswer.selectedMatches || {};
+      await sleep(delay);
+      let allMatched = true;
+      for (const sc of question.selectControls) {
+        const chosen = matches[String(sc.index)] || matches[sc.name];
+        const sel = sc.element;
+        if (!sel || !chosen) {
+          allMatched = false;
+          continue;
+        }
+        const needle = String(chosen).toLowerCase().trim();
+        const opt = sc.choices.find(c => String(c.value).toLowerCase() === needle || c.text.toLowerCase() === needle || c.text.toLowerCase().includes(needle));
+        if (!opt) {
+          allMatched = false;
+          continue;
+        }
+        sel.value = opt.value;
+        dispatchControlEvents(sel);
+        if (!sel.value || sel.value === '0') allMatched = false;
+      }
+      return allMatched;
+    }
+
+    // Type C: Multi-select checkboxes
+    if (question.isMultipleChoice && Array.isArray(verifiedAnswer.selectedKeys) && verifiedAnswer.selectedKeys.length > 0) {
+      if (!Array.isArray(question.options) || question.options.length === 0) return false;
+      await sleep(delay);
+      const targetSet = new Set(verifiedAnswer.selectedKeys.map(k => String(k).toLowerCase().trim()));
+      let anyActuated = false;
+      for (const opt of question.options) {
+        const shouldCheck = targetSet.has(opt.key.toLowerCase());
+        if (!opt.inputElement) continue;
+        if (Boolean(opt.inputElement.checked) !== shouldCheck) {
+          const ok = await actuateSingleRadioOrCheckbox(opt.inputElement, opt.labelElement, shouldCheck);
+          if (shouldCheck && ok) anyActuated = true;
+        } else if (shouldCheck) {
+          anyActuated = true;
+        }
+      }
+      return anyActuated;
+    }
+
+    // Type D: Standard Single-Choice Radio
+    if (!verifiedAnswer.selectedKey || !Array.isArray(question.options) || question.options.length === 0) {
+      console.warn(`[Sentry] Skipping actuation for question ${question.id || 'unknown'}: missing selectedKey or options.`);
       return false;
     }
 
@@ -47,73 +168,12 @@
       return false;
     }
 
-    const input = matchedOption.inputElement;
-    const label = matchedOption.labelElement;
-
-    // 1. Humanized Reading Pause
-    const delay = calculatePacingDelay(speedMode);
     await sleep(delay);
-
-    // 2. Scroll into view smoothly
-    try {
-      if (typeof input.scrollIntoView === 'function') {
-        input.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
-    } catch (e) {}
-
-    // 3. 5-Step Synthetic Actuation Protocol
-    try {
-      if (typeof input.focus === 'function') {
-        input.focus();
-      }
-
-      // Step 3a: Direct click on radio input (triggers Moodle's native answer-saved listener)
-      if (typeof input.click === 'function') {
-        try {
-          input.click();
-        } catch (e) {}
-      }
-
-      // Step 3b: Also click label for UI styling & custom theme animations
-      if (label && label !== input) {
-        if (typeof MouseEvent !== 'undefined') {
-          try {
-            label.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-            label.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-          } catch (e) {}
-        }
-        if (typeof label.click === 'function') {
-          try {
-            label.click();
-          } catch (e) {}
-        }
-      }
-
-      // Step 3c: Hard guarantee checked state
-      input.checked = true;
-
-      // Step 3d: Dispatch synthetic input & change events for AJAX persistence
-      if (typeof Event !== 'undefined') {
-        try {
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-        } catch (e) {}
-      }
-
-      if (typeof input.blur === 'function') {
-        input.blur();
-      }
-
-      // Step 3e: Final verification check
-      if (!input.checked && typeof input.click === 'function') {
-        try { input.click(); } catch (e) {}
-      }
-
-      return input.checked;
-    } catch (err) {
-      console.error(`[Sentry] Failed to actuate option '${targetKey}':`, err);
-      return false;
+    const ok = await actuateSingleRadioOrCheckbox(matchedOption.inputElement, matchedOption.labelElement, true);
+    if (!ok) {
+      console.warn(`[Sentry] Radio '${targetKey}' did not verify as checked after actuation on question ${question.id}`);
     }
+    return ok;
   }
 
   function findFinishAttemptButton(doc = document) {

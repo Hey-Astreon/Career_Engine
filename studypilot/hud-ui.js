@@ -773,13 +773,14 @@
       const solveBtn = this.shadow.getElementById('sp-solve-btn');
       if (solveBtn) {
         solveBtn.onclick = () => {
-          chrome.storage.sync.get(['sp_speed_mode', 'sp_auto_submit', 'sp_auto_advance', 'sp_groq_key', 'sp_gemini_key'], (res) => {
+          chrome.storage.sync.get(['sp_speed_mode', 'sp_auto_submit', 'sp_auto_advance', 'sp_groq_key', 'sp_gemini_key', 'sp_cerebras_key'], (res) => {
             const config = {
               speedMode: (res && res.sp_speed_mode) || 'humanized',
               autoSubmit: res && res.sp_auto_submit === true,
               autoAdvance: res && res.sp_auto_advance === true,
               groqApiKey: res && res.sp_groq_key,
-              geminiApiKey: res && res.sp_gemini_key
+              geminiApiKey: res && res.sp_gemini_key,
+              cerebrasApiKey: res && res.sp_cerebras_key
             };
             if (typeof window.__STUDYPILOT_AUTO_SOLVE__ === 'function') {
               window.__STUDYPILOT_AUTO_SOLVE__(config);

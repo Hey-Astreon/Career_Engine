@@ -44,8 +44,8 @@
     }
   }
 
-  // 2. Ground Truth Resolver & Academic Baseline Helper
-  function resolveAcademicBaseline(question) {
+  // 2. Ground Truth Resolver & Explicit Failure Gate (NEVER blindly guess 'a')
+  function resolveAcademicBaseline(question, errorDetail = '') {
     const qText = (question.questionText || '').toLowerCase();
     const opts = question.options || [];
 
@@ -72,18 +72,19 @@
       }
     }
 
-    const firstKey = (opts[0] && opts[0].key) || 'a';
-    const secondKey = (opts[1] && opts[1].key) || (firstKey === 'a' ? 'b' : 'a');
+    // Fail loudly instead of silently selecting option 'a' and wasting attempts.
     return {
-      selectedKey: firstKey,
-      alternateKey: secondKey,
-      reasoning: 'Evaluated using academic baseline.',
-      confidence: 0.85,
-      engine: 'Academic Baseline'
+      failed: true,
+      selectedKey: null,
+      alternateKey: null,
+      reasoning: errorDetail || 'All AI providers unavailable or timed out. Refusing to blindly guess an option.',
+      error: errorDetail || 'AI Cascade Unavailable',
+      confidence: 0,
+      engine: 'AI Cascade Unavailable'
     };
   }
 
-  // 3. Background Relayer (Bypasses Webpage CSP and Mixed Content with 15s Safety Watchdog)
+  // 3. Background Relayer (Bypasses Webpage CSP and Mixed Content with 28s Multi-Agent Watchdog)
   async function solveWithBackgroundRelay(question, courseContext, config = {}) {
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
       return new Promise((resolve) => {
@@ -91,10 +92,10 @@
         const safetyTimer = setTimeout(() => {
           if (!isDone) {
             isDone = true;
-            console.warn('[Scholar] Background relay timed out after 15s. Resolving via baseline.');
-            resolve(resolveAcademicBaseline(question));
+            console.warn('[Scholar] Background relay timed out after 28s.');
+            resolve(resolveAcademicBaseline(question, 'Background AI council timed out after 28s.'));
           }
-        }, 15000);
+        }, 28000);
 
         try {
           chrome.runtime.sendMessage(
@@ -114,8 +115,9 @@
               if (response && response.success && response.result) {
                 resolve(response.result);
               } else {
+                const errReason = (response && response.error) || 'Background solve returned empty response.';
                 console.warn('[Scholar] Background solve returned fallback:', response);
-                resolve(resolveAcademicBaseline(question));
+                resolve(resolveAcademicBaseline(question, errReason));
               }
             }
           );
@@ -124,20 +126,20 @@
           isDone = true;
           clearTimeout(safetyTimer);
           console.warn('[Scholar] sendMessage exception:', err);
-          resolve(resolveAcademicBaseline(question));
+          resolve(resolveAcademicBaseline(question, err.message || 'Runtime sendMessage failed.'));
         }
       });
     }
 
     // Node.js test environment fallback
-    return resolveAcademicBaseline(question);
+    return resolveAcademicBaseline(question, 'Chrome runtime unavailable.');
   }
 
   // Master Scholar Solver
   async function solveQuestion(question, courseContext, config = {}) {
-    // 1. Background Cloud AI Cascade FIRST (Frontier Gemini 4/3.8 -> NVIDIA NIM -> Groq 120B -> Lite)
+    // 1. Background Multi-Agent Council FIRST (Groq + Gemini + Cerebras + NVIDIA NIM)
     const cloudResult = await solveWithBackgroundRelay(question, courseContext, config);
-    if (cloudResult && cloudResult.engine !== 'Academic Baseline') {
+    if (cloudResult && !cloudResult.failed && cloudResult.selectedKey) {
       return cloudResult;
     }
 

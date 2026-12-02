@@ -70,17 +70,62 @@
   }
 
   /**
-   * Normalizes an attempt's selections into a standard map: { "1": "c", "2": "a" }
+   * Normalizes text for shuffle-proof comparison across Moodle quiz attempts.
    */
-  function normalizeSelections(selections, questions) {
+  function normalizeOptionText(text) {
+    return String(text || '').toLowerCase().replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function buildQuestionSig(question) {
+    if (!question) return '';
+    if (question.questionSig) return String(question.questionSig);
+    return normalizeOptionText(question.questionText || '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+  }
+
+  /**
+   * Normalizes an attempt's selections into a standard map aligned to the CURRENT DOM's keys:
+   * { "1": "c", "2": "a" }. Uses semantic option text + question signature first (immune to Moodle shuffling!),
+   * falling back to raw letters for legacy records.
+   */
+  function normalizeSelections(selectionsOrAttempt, questions) {
     const map = {};
-    if (!selections || typeof selections !== 'object') return map;
+    if (!selectionsOrAttempt || typeof selectionsOrAttempt !== 'object') return map;
+
+    const selections = selectionsOrAttempt.selections || selectionsOrAttempt;
+    const meta = selectionsOrAttempt.selectionMeta || null;
+    const metaEntries = meta ? Object.values(meta).filter(Boolean) : [];
 
     questions.forEach((q, idx) => {
       const qNum = String(q.questionNumber || idx + 1);
-      const val = selections[qNum] || selections[q.id] || selections[idx];
-      if (val) {
-        map[qNum] = String(val).toLowerCase().trim();
+      const qSig = buildQuestionSig(q);
+      const qOpts = Array.isArray(q.options) ? q.options : [];
+
+      // 1. Content-addressed resolution via selectionMeta (matched by questionSig first, else qNum/q.id)
+      let matchedMeta = null;
+      if (meta) {
+        if (qSig && metaEntries.length > 0) {
+          matchedMeta = metaEntries.find(m => m.questionSig && m.questionSig === qSig) || null;
+        }
+        if (!matchedMeta) {
+          matchedMeta = meta[qNum] || meta[q.id] || null;
+        }
+      }
+
+      if (matchedMeta && matchedMeta.selectedText && qOpts.length > 0) {
+        const targetNorm = normalizeOptionText(matchedMeta.selectedText);
+        const optMatch = qOpts.find(o => normalizeOptionText(o.cleanText) === targetNorm);
+        if (optMatch && optMatch.key) {
+          map[qNum] = String(optMatch.key).toLowerCase().trim();
+          return;
+        }
+      }
+
+      // 2. Fallback to stored raw key (legacy / mock fixtures)
+      if (selections && typeof selections === 'object') {
+        const val = selections[qNum] || selections[q.id] || selections[idx];
+        if (val) {
+          map[qNum] = String(val).toLowerCase().trim();
+        }
       }
     });
 
@@ -88,21 +133,198 @@
   }
 
   /**
+   * Shared CSP constraint analyzer for both Pre-Solve Constraint Extraction (before Scholar)
+   * and Post-Solve Delta Vector Construction.
+   */
+  function analyzeConstraintState(questions, pastAttempts = [], quizId = null) {
+    const emptyResult = {
+      vaultResolved: null,
+      attemptsData: [],
+      triedVectorsSet: new Set(),
+      eliminated: {},
+      confirmedCorrect: {},
+      perfectAttempt: null
+    };
+
+    if (!questions || questions.length === 0) return emptyResult;
+
+    questions.forEach((q, i) => {
+      const qNum = String(q.questionNumber || i + 1);
+      emptyResult.eliminated[qNum] = new Set();
+    });
+
+    const cachedPerfect = getPerfectSolution(quizId);
+    if (cachedPerfect) {
+      emptyResult.vaultResolved = cachedPerfect;
+    }
+
+    if (!Array.isArray(pastAttempts) || pastAttempts.length === 0) {
+      return emptyResult;
+    }
+
+    const attemptsData = [];
+    const triedVectorsSet = new Set();
+
+    pastAttempts.forEach((pa, idx) => {
+      const selMap = normalizeSelections(pa, questions);
+      const vecArr = questions.map((q, i) => selMap[String(q.questionNumber || i + 1)] || '');
+      const vecStr = vecArr.join(',');
+      triedVectorsSet.add(vecStr);
+
+      const score = typeof pa.score === 'number' ? pa.score : 0;
+      const total = typeof pa.total === 'number' && pa.total > 0 ? pa.total : (questions.length || 1);
+      const percentage = typeof pa.percentage === 'number' ? pa.percentage : (score / total) * 100;
+
+      attemptsData.push({
+        index: idx + 1,
+        selections: selMap,
+        vector: vecArr,
+        vectorStr: vecStr,
+        score,
+        total,
+        percentage
+      });
+    });
+
+    const perfectAttempt = attemptsData.find(a => a.percentage >= 99.9 || a.score >= a.total) || null;
+    const eliminated = emptyResult.eliminated;
+    const confirmedCorrect = emptyResult.confirmedCorrect;
+
+    // Rule A: 0% Score Elimination
+    attemptsData.forEach(att => {
+      if (att.score <= 0.01) {
+        questions.forEach((q, i) => {
+          const qNum = String(q.questionNumber || i + 1);
+          const sel = att.selections[qNum];
+          if (sel) {
+            eliminated[qNum].add(sel);
+          }
+        });
+      }
+    });
+
+    // Rule B: Pairwise Single-Variable Delta Deduction & Unchanged Question Theorem
+    for (let i = 0; i < attemptsData.length; i++) {
+      for (let j = i + 1; j < attemptsData.length; j++) {
+        const a1 = attemptsData[i];
+        const a2 = attemptsData[j];
+
+        const differingQuestions = [];
+        questions.forEach((q, idx) => {
+          const qNum = String(q.questionNumber || idx + 1);
+          if (a1.selections[qNum] && a2.selections[qNum] && a1.selections[qNum] !== a2.selections[qNum]) {
+            differingQuestions.push({ qNum, key1: a1.selections[qNum], key2: a2.selections[qNum] });
+          }
+        });
+
+        if (differingQuestions.length === 1) {
+          const diff = differingQuestions[0];
+          const delta = a2.score - a1.score;
+
+          if (delta > 0.01) {
+            confirmedCorrect[diff.qNum] = diff.key2;
+            eliminated[diff.qNum].add(diff.key1);
+          } else if (delta < -0.01) {
+            confirmedCorrect[diff.qNum] = diff.key1;
+            eliminated[diff.qNum].add(diff.key2);
+          } else if (Math.abs(delta) < 0.01 && a1.score > 0) {
+            eliminated[diff.qNum].add(diff.key1);
+            eliminated[diff.qNum].add(diff.key2);
+
+            if (questions.length === 2 && Math.abs(a1.score - 1.0) < 0.01) {
+              const otherQ = questions.find(q => String(q.questionNumber || q.id) !== String(diff.qNum));
+              if (otherQ) {
+                const otherQNum = String(otherQ.questionNumber || otherQ.id);
+                if (a1.selections[otherQNum] && !eliminated[otherQNum].has(a1.selections[otherQNum])) {
+                  confirmedCorrect[otherQNum] = a1.selections[otherQNum];
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      vaultResolved: emptyResult.vaultResolved,
+      attemptsData,
+      triedVectorsSet,
+      eliminated,
+      confirmedCorrect,
+      perfectAttempt
+    };
+  }
+
+  /**
+   * Extracts per-question confirmed keys & disproven option texts BEFORE running Scholar AI,
+   * so confirmed answers skip redundant API calls and disproven choices become hard exclusions.
+   *
+   * @param {Array<any>} questions
+   * @param {Array<any>} [pastAttempts]
+   * @param {string|number|null} [quizId]
+   * @returns {{ hasVaultOrPerfect: boolean, confirmedKeys: Record<string, string>, eliminatedKeys: Record<string, string[]>, eliminatedTexts: Record<string, string[]> }}
+   */
+  function extractConstraints(questions, pastAttempts = [], quizId = null) {
+    const analysis = analyzeConstraintState(questions, pastAttempts, quizId);
+    /** @type {Record<string, string>} */
+    const confirmedKeys = { ...analysis.confirmedCorrect };
+    /** @type {Record<string, string[]>} */
+    const eliminatedKeys = {};
+    /** @type {Record<string, string[]>} */
+    const eliminatedTexts = {};
+
+    questions.forEach((q, i) => {
+      const qNum = String(q.questionNumber || i + 1);
+      const elimSet = analysis.eliminated[qNum] || new Set();
+      eliminatedKeys[qNum] = Array.from(elimSet);
+      eliminatedTexts[qNum] = (q.options || [])
+        .filter(o => elimSet.has(o.key.toLowerCase().trim()))
+        .map(o => o.cleanText)
+        .filter(Boolean);
+
+      // Map cached/past perfect solutions cleanly too
+      if (!confirmedKeys[qNum] && analysis.vaultResolved) {
+        const entry = analysis.vaultResolved[qNum] || analysis.vaultResolved[q.id];
+        if (entry && typeof entry === 'object' && entry.text && Array.isArray(q.options)) {
+          const needle = normalizeOptionText(entry.text);
+          const m = q.options.find(o => normalizeOptionText(o.cleanText).includes(needle));
+          if (m) confirmedKeys[qNum] = m.key.toLowerCase();
+        } else if (entry && entry.key) {
+          confirmedKeys[qNum] = String(entry.key).toLowerCase();
+        } else if (typeof entry === 'string') {
+          confirmedKeys[qNum] = entry.toLowerCase();
+        }
+      } else if (!confirmedKeys[qNum] && analysis.perfectAttempt && analysis.perfectAttempt.selections[qNum]) {
+        confirmedKeys[qNum] = analysis.perfectAttempt.selections[qNum];
+      }
+    });
+
+    return {
+      hasVaultOrPerfect: Boolean(analysis.vaultResolved || analysis.perfectAttempt),
+      confirmedKeys,
+      eliminatedKeys,
+      eliminatedTexts
+    };
+  }
+
+  /**
    * Deduces the optimal next answer vector using Constraint Satisfaction & Delta Analysis.
    *
-   * @param {Array} questions - Array of parsed question objects.
-   * @param {Array} candidateAudits - Initial consensus audits from Scholar + Auditor.
-   * @param {Array} pastAttempts - History of past attempts for this quiz.
-   * @param {string|number} [quizId] - Optional quiz ID to check/store against the Mastermind 10/10 Vault.
-   * @returns {Object} { applied: boolean, resolvedAudits: Array, strategy: string, notes: string }
+   * @param {Array<any>} questions - Array of parsed question objects.
+   * @param {Array<any>} candidateAudits - Initial consensus audits from Scholar + Auditor.
+   * @param {Array<any>} [pastAttempts] - History of past attempts for this quiz.
+   * @param {string|number|null} [quizId] - Optional quiz ID to check/store against the Mastermind 10/10 Vault.
+   * @returns {Object}
    */
   function deduceNextVector(questions, candidateAudits, pastAttempts = [], quizId = null) {
     if (!questions || questions.length === 0 || !candidateAudits || candidateAudits.length === 0) {
       return { applied: false, resolvedAudits: candidateAudits, strategy: 'none' };
     }
 
-    // Check 0: Does this quiz have a verified 100% answer key in the Mastermind Vault?
-    const cachedPerfect = getPerfectSolution(quizId);
+    const analysis = analyzeConstraintState(questions, pastAttempts, quizId);
+
+    // Check 0: Mastermind 10/10 Vault
+    const cachedPerfect = analysis.vaultResolved;
     if (cachedPerfect) {
       const resolvedAudits = candidateAudits.map((aud, i) => {
         const q = questions[i] || {};
@@ -111,8 +333,8 @@
         let correctKey = aud.selectedKey;
         if (entry && typeof entry === 'object') {
           if (entry.text && Array.isArray(q.options)) {
-            const needle = String(entry.text).toLowerCase().trim();
-            const textMatch = q.options.find(o => (o.cleanText || '').toLowerCase().includes(needle));
+            const needle = normalizeOptionText(entry.text);
+            const textMatch = q.options.find(o => normalizeOptionText(o.cleanText).includes(needle));
             correctKey = textMatch ? textMatch.key.toLowerCase() : (entry.key || aud.selectedKey);
           } else if (entry.key) {
             correctKey = entry.key;
@@ -137,40 +359,14 @@
     }
 
     if (!Array.isArray(pastAttempts) || pastAttempts.length === 0) {
-      // First attempt on this quiz: use initial Scholar + Auditor consensus
       return { applied: false, resolvedAudits: candidateAudits, strategy: 'baseline' };
     }
 
-    // 1. Structure all past attempts with normalized vectors and scores
-    const attemptsData = [];
-    const triedVectorsSet = new Set();
-
-    pastAttempts.forEach((pa, idx) => {
-      const selMap = normalizeSelections(pa.selections, questions);
-      const vecArr = questions.map((q, i) => selMap[String(q.questionNumber || i + 1)] || '');
-      const vecStr = vecArr.join(',');
-      triedVectorsSet.add(vecStr);
-
-      const score = typeof pa.score === 'number' ? pa.score : 0;
-      const total = typeof pa.total === 'number' && pa.total > 0 ? pa.total : (questions.length || 1);
-      const percentage = typeof pa.percentage === 'number' ? pa.percentage : (score / total) * 100;
-
-      attemptsData.push({
-        index: idx + 1,
-        selections: selMap,
-        vector: vecArr,
-        vectorStr: vecStr,
-        score,
-        total,
-        percentage
-      });
-    });
+    const { attemptsData, triedVectorsSet, eliminated, confirmedCorrect, perfectAttempt } = analysis;
 
     // Check if any past attempt was already 100%
-    const perfectAttempt = attemptsData.find(a => a.percentage >= 99.9 || a.score >= a.total);
     if (perfectAttempt) {
       if (quizId) {
-        // Phase 145.22: Store both key and semantic text so Moodle option shuffling never breaks restored answers
         const enrichedSelections = {};
         questions.forEach((q, i) => {
           const qNum = String(q.questionNumber || i + 1);
@@ -183,7 +379,6 @@
         });
         storePerfectSolution(quizId, enrichedSelections);
       }
-      // Re-apply the verified perfect vector!
       const resolvedAudits = candidateAudits.map((aud, i) => {
         const qNum = String(questions[i].questionNumber || i + 1);
         const correctKey = perfectAttempt.selections[qNum] || aud.selectedKey;
@@ -196,83 +391,6 @@
         };
       });
       return { applied: true, resolvedAudits, strategy: 'restore-perfect' };
-    }
-
-    // 2. Initialize Truth Tables for each question
-    const eliminated = {};       // qNum -> Set of known wrong option keys
-    const confirmedCorrect = {}; // qNum -> confirmed correct key
-    const optionScores = {};     // qNum -> { optKey: highest score achieved when this option was selected }
-
-    questions.forEach((q, i) => {
-      const qNum = String(q.questionNumber || i + 1);
-      eliminated[qNum] = new Set();
-      optionScores[qNum] = {};
-    });
-
-    // Rule A: 0% Score Elimination
-    // If an attempt scored 0.00 marks, every single option selected in that attempt is 100% WRONG!
-    attemptsData.forEach(att => {
-      if (att.score <= 0.01) {
-        questions.forEach((q, i) => {
-          const qNum = String(q.questionNumber || i + 1);
-          const sel = att.selections[qNum];
-          if (sel) {
-            eliminated[qNum].add(sel);
-          }
-        });
-      }
-    });
-
-    // Rule B: Pairwise Single-Variable Delta Deduction
-    // Compare attempts that differ by exactly ONE question
-    for (let i = 0; i < attemptsData.length; i++) {
-      for (let j = i + 1; j < attemptsData.length; j++) {
-        const a1 = attemptsData[i];
-        const a2 = attemptsData[j];
-
-        const differingQuestions = [];
-        questions.forEach((q, idx) => {
-          const qNum = String(q.questionNumber || idx + 1);
-          if (a1.selections[qNum] && a2.selections[qNum] && a1.selections[qNum] !== a2.selections[qNum]) {
-            differingQuestions.push({ qNum, key1: a1.selections[qNum], key2: a2.selections[qNum] });
-          }
-        });
-
-        // If they differ by exactly ONE question:
-        if (differingQuestions.length === 1) {
-          const diff = differingQuestions[0];
-          const delta = a2.score - a1.score;
-
-          if (delta > 0.01) {
-            // a2 gained score by choosing key2 over key1!
-            confirmedCorrect[diff.qNum] = diff.key2;
-            eliminated[diff.qNum].add(diff.key1);
-          } else if (delta < -0.01) {
-            // a2 lost score by switching to key2! key1 was correct!
-            confirmedCorrect[diff.qNum] = diff.key1;
-            eliminated[diff.qNum].add(diff.key2);
-          } else if (Math.abs(delta) < 0.01 && a1.score > 0) {
-            // Both attempts got the same partial score despite changing diff.qNum!
-            // That means neither key1 nor key2 is the correct answer (the score came from other questions)!
-            eliminated[diff.qNum].add(diff.key1);
-            eliminated[diff.qNum].add(diff.key2);
-
-            // Phase 145.24: Unchanged Question Theorem
-            // In a 2-question quiz where each question is worth 1.0 mark, if diff.qNum changed from key1 to key2
-            // and the score remained 1.0 mark in both attempts, that 1.0 mark MUST have been produced by the
-            // other UNCHANGED question! Therefore, the unchanged question is 100% mathematically CONFIRMED!
-            if (questions.length === 2 && Math.abs(a1.score - 1.0) < 0.01) {
-              const otherQ = questions.find(q => String(q.questionNumber || q.id) !== String(diff.qNum));
-              if (otherQ) {
-                const otherQNum = String(otherQ.questionNumber || otherQ.id);
-                if (a1.selections[otherQNum] && !eliminated[otherQNum].has(a1.selections[otherQNum])) {
-                  confirmedCorrect[otherQNum] = a1.selections[otherQNum];
-                }
-              }
-            }
-          }
-        }
-      }
     }
 
     // 3. Find the Highest-Scoring Baseline Attempt
@@ -316,20 +434,38 @@
       });
     }
 
+    function pickAiPreferredValidOption(validOpts, candAudit, currentChoice = null) {
+      if (!Array.isArray(validOpts) || validOpts.length === 0) return null;
+      const candKey = candAudit && candAudit.selectedKey ? String(candAudit.selectedKey).toLowerCase().trim() : null;
+      const altKey = candAudit && candAudit.alternateKey ? String(candAudit.alternateKey).toLowerCase().trim() : null;
+      if (candKey && candKey !== currentChoice && validOpts.includes(candKey)) return candKey;
+      if (altKey && altKey !== currentChoice && validOpts.includes(altKey)) return altKey;
+      return validOpts[0];
+    }
+
     // Step 5a: If any unconfirmed question's baseline selection was eliminated by Rule A or Rule B,
-    // that question MUST be shifted to a valid non-eliminated option!
-    // To preserve the single-variable invariant, ONLY this question is shifted in this attempt!
-    for (const q of questions) {
-      const qNum = String(q.questionNumber || q.id);
+    // shift to AI-recommended valid option (or alternate) while preserving strict single-variable invariant!
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      const qNum = String(q.questionNumber || i + 1);
       if (confirmedCorrect[qNum]) continue;
 
       if (eliminated[qNum].has(nextSelections[qNum])) {
         const availableOptions = (q.options || []).map(o => o.key.toLowerCase().trim());
-        const validOpts = availableOptions.filter(optKey => !eliminated[qNum].has(optKey));
-        if (validOpts.length > 0) {
+        const validOpts = availableOptions.filter(optKey => {
+          if (eliminated[qNum].has(optKey)) return false;
+          const testVec = questions.map((tq, ti) => {
+            const tNum = String(tq.questionNumber || ti + 1);
+            return tNum === qNum ? optKey : nextSelections[tNum];
+          }).join(',');
+          return !triedVectorsSet.has(testVec);
+        });
+        const nonElimOpts = validOpts.length > 0 ? validOpts : availableOptions.filter(optKey => !eliminated[qNum].has(optKey));
+        const chosenAlt = pickAiPreferredValidOption(nonElimOpts, candidateAudits[i], nextSelections[qNum]);
+        if (chosenAlt) {
           permutedQNum = qNum;
           permutedFromKey = nextSelections[qNum];
-          permutedToKey = validOpts[0];
+          permutedToKey = chosenAlt;
           nextSelections[qNum] = permutedToKey;
           break; // STRICT SINGLE-VARIABLE: Stop here! Do not permute another question!
         }
@@ -358,7 +494,8 @@
         const availableOptions = (q.options || []).map(o => o.key.toLowerCase().trim());
         const currentChoice = nextSelections[qNum];
         const candAudit = candidateAudits[i];
-        const preferredAltKey = candAudit && candAudit.alternateKey ? candAudit.alternateKey.toLowerCase().trim() : null;
+        const preferredCandKey = candAudit && candAudit.selectedKey ? String(candAudit.selectedKey).toLowerCase().trim() : null;
+        const preferredAltKey = candAudit && candAudit.alternateKey ? String(candAudit.alternateKey).toLowerCase().trim() : null;
 
         const candidateAlts = availableOptions.filter(optKey => {
           if (optKey === currentChoice) return false;
@@ -374,9 +511,8 @@
 
         if (candidateAlts.length > 0) {
           candidateAlts.sort((optA, optB) => {
-            if (optA === preferredAltKey) return -1;
-            if (optB === preferredAltKey) return 1;
-            return 0;
+            const rank = (k) => k === preferredCandKey ? 0 : (k === preferredAltKey ? 1 : 2);
+            return rank(optA) - rank(optB);
           });
 
           permutedQNum = qNum;
@@ -395,10 +531,11 @@
         const qNum = String(q.questionNumber || i + 1);
         const availableOptions = (q.options || []).map(o => o.key.toLowerCase().trim());
         const validOpts = availableOptions.filter(o => !eliminated[qNum].has(o));
-        if (validOpts.length > 0 && !validOpts.includes(nextSelections[qNum])) {
-          nextSelections[qNum] = validOpts[0];
+        const chosenAlt = pickAiPreferredValidOption(validOpts, candidateAudits[i]);
+        if (chosenAlt && !validOpts.includes(nextSelections[qNum])) {
+          nextSelections[qNum] = chosenAlt;
           permutedQNum = qNum;
-          permutedToKey = validOpts[0];
+          permutedToKey = chosenAlt;
           break;
         }
       }
@@ -411,19 +548,21 @@
       let chosenKey = nextSelections[qNum];
       if (!chosenKey || eliminated[qNum].has(chosenKey)) {
         const availableOptions = (q.options || []).map(o => o.key.toLowerCase().trim());
-        const validOpt = availableOptions.find(optKey => !eliminated[qNum].has(optKey));
-        chosenKey = validOpt || aud.selectedKey;
+        const validOpts = availableOptions.filter(optKey => !eliminated[qNum].has(optKey));
+        const candAlt = pickAiPreferredValidOption(validOpts, aud);
+        chosenKey = candAlt || aud.selectedKey;
       }
       const isPermuted = qNum === permutedQNum;
+      const keyDisplay = chosenKey ? String(chosenKey).toUpperCase() : 'SKIP';
 
       let reasoning = aud.reasoning;
       let engine = aud.engine || 'Academic Consensus';
 
       if (confirmedCorrect[qNum]) {
-        reasoning = `[Mastermind CSP: Confirmed 100% correct answer key (${chosenKey.toUpperCase()}) locked]`;
+        reasoning = `[Mastermind CSP: Confirmed 100% correct answer key (${keyDisplay}) locked]`;
         engine = 'Mastermind CSP (Confirmed)';
       } else if (isPermuted) {
-        reasoning = `[Mastermind CSP Delta: Systematically testing alternative hypothesis (${chosenKey.toUpperCase()}) while holding other answers constant to crack 10/10]`;
+        reasoning = `[Mastermind CSP Delta: Testing (${keyDisplay}) while holding other answers constant to crack 10/10]`;
         engine = 'Mastermind CSP (Delta Shift)';
       }
 
@@ -436,7 +575,7 @@
       };
     });
 
-    const finalVectorStr = resolvedAudits.map(a => a.selectedKey).join(',');
+    const finalVectorStr = resolvedAudits.map(a => a.selectedKey || 'skip').join(',');
     const notes = permutedQNum 
       ? `Permuted Q${permutedQNum} from '${permutedFromKey}' to '${permutedToKey}' (Vector: [${finalVectorStr}])`
       : `Applied optimal CSP vector [${finalVectorStr}]`;
@@ -454,6 +593,9 @@
 
   return {
     deduceNextVector,
+    extractConstraints,
+    normalizeOptionText,
+    buildQuestionSig,
     getPerfectSolution,
     storePerfectSolution,
     RUNTIME_PERFECT_SOLUTIONS,

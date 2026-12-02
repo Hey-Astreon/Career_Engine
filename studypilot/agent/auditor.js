@@ -18,6 +18,49 @@
   const NONE_OPTION_REGEX = /\b(?:none\s*(?:of\s*these|of\s*the\s*above|of\s*the\s*mentioned)|neither\s*(?:of\s*these|statement|[0-9ivx]+|nor))\b/i;
 
   function auditAnswer(question, candidateAnswer, retryContext = {}) {
+    // Propagate explicit AI failure upstream without guessing.
+    if (candidateAnswer && candidateAnswer.failed) {
+      return {
+        verified: false,
+        failed: true,
+        selectedKey: null,
+        alternateKey: null,
+        confidence: 0,
+        reasoning: candidateAnswer.reasoning || 'All AI providers failed or timed out.',
+        error: candidateAnswer.error || 'AI Cascade Unavailable',
+        engine: candidateAnswer.engine || 'AI Cascade Unavailable',
+        auditNotes: 'Blocked by Auditor: Scholar returned explicit AI failure rather than a verified answer.'
+      };
+    }
+
+    // Support text/numerical and select/matching question types before empty-options check
+    if (question && question.questionType === 'text') {
+      const ansText = candidateAnswer && candidateAnswer.selectedKey ? String(candidateAnswer.selectedKey).trim() : '';
+      return {
+        verified: Boolean(ansText),
+        selectedKey: ansText || null,
+        alternateKey: null,
+        confidence: ansText ? (candidateAnswer.confidence || 0.9) : 0,
+        reasoning: (candidateAnswer && candidateAnswer.reasoning) || '',
+        engine: (candidateAnswer && candidateAnswer.engine) || 'AI Council',
+        auditNotes: ansText ? 'Verified non-empty text answer.' : 'Empty text answer rejected.'
+      };
+    }
+
+    if (question && question.questionType === 'select') {
+      const matches = candidateAnswer && candidateAnswer.selectedMatches ? candidateAnswer.selectedMatches : null;
+      return {
+        verified: Boolean(matches && Object.keys(matches).length > 0),
+        selectedKey: (candidateAnswer && candidateAnswer.selectedKey) || (matches ? 'select' : null),
+        selectedMatches: matches,
+        alternateKey: null,
+        confidence: matches ? (candidateAnswer.confidence || 0.9) : 0,
+        reasoning: (candidateAnswer && candidateAnswer.reasoning) || '',
+        engine: (candidateAnswer && candidateAnswer.engine) || 'AI Council',
+        auditNotes: matches ? 'Verified dropdown matching answers.' : 'Missing matching selections.'
+      };
+    }
+
     // Defensive guard: never crash on a question whose answer options could not be parsed.
     if (!question || !Array.isArray(question.options) || question.options.length === 0) {
       return {
@@ -163,14 +206,23 @@
       confidence = Math.max(0.75, confidence - 0.05);
     }
 
+    const validatedKeys = (question.isMultipleChoice && Array.isArray(candidateAnswer.selectedKeys))
+      ? candidateAnswer.selectedKeys
+          .map(k => String(k).toLowerCase().trim())
+          .filter(k => question.options.some(o => o.key.toLowerCase() === k))
+      : null;
+
     return {
       verified: true,
       selectedKey: finalKey,
+      selectedKeys: (validatedKeys && validatedKeys.length > 0) ? validatedKeys : undefined,
       alternateKey,
       originalCandidate: cleanCandidateKey,
       confidence,
       reasoning: finalReasoning,
-      auditNotes,
+      auditNotes: candidateAnswer.auditorCritique ? `${auditNotes} [AI Auditor: ${candidateAnswer.auditorCritique}]` : auditNotes,
+      councilOutcome: candidateAnswer.councilOutcome || undefined,
+      provider: candidateAnswer.provider || undefined,
       engine: candidateAnswer.engine || 'Multi-Agent Consensus'
     };
   }
