@@ -58,54 +58,143 @@
     };
   }
 
-  // 3. Background Relayer (32s Parallel Blind Jury + Devil's Advocate Watchdog)
-  async function solveWithBackgroundRelay(question, courseContext, config = {}) {
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      return new Promise((resolve) => {
-        let isDone = false;
+  function formatRuntimeError(rawMsg) {
+    const msg = String(rawMsg || '').trim();
+    if (/context invalidated|receiving end does not exist/i.test(msg)) {
+      return 'StudyPilot was reloaded in edge://extensions. Refresh this tab once (F5) to reconnect — Moodle keeps your saved answers.';
+    }
+    if (/port closed before a response/i.test(msg)) {
+      return 'Background worker connection closed mid-solve (30s MV3 timeout or extension reload). Retry solve once.';
+    }
+    return msg || 'Background AI worker returned an empty response.';
+  }
+
+  // 3. Resilient MV3 Relayer (Long-Lived Keep-Alive Port + sendMessage Fallback + Explicit Diagnostics)
+  async function invokeBackgroundAction(action, payload = {}, timeoutMs = 54000) {
+    if (typeof chrome === 'undefined' || !chrome.runtime) {
+      return { success: false, error: 'Chrome runtime unavailable.' };
+    }
+
+    // Prefer persistent port with 4s keep-alive pings so MV3 never terminates SW mid-jury!
+    if (typeof chrome.runtime.connect === 'function') {
+      const portAttempt = await new Promise((resolve) => {
+        let settled = false;
+        let keepAlive = null;
+        let port = null;
+        const cleanup = () => {
+          if (keepAlive) clearInterval(keepAlive);
+          try { if (port) port.disconnect(); } catch (e) {}
+        };
         const safetyTimer = setTimeout(() => {
-          if (!isDone) {
-            isDone = true;
-            console.warn('[Scholar] Background relay timed out after 42s.');
-            resolve(buildExplicitFailure('Background AI jury timed out after 42s.'));
+          if (!settled) {
+            settled = true;
+            cleanup();
+            resolve({ _portRetryable: false, success: false, error: `Background request timed out after ${Math.round(timeoutMs / 1000)}s.` });
           }
-        }, 42000);
+        }, timeoutMs);
 
         try {
-          chrome.runtime.sendMessage(
-            {
-              action: 'SOLVE_QUESTION_SWARM',
-              payload: { question, courseContext, config }
-            },
-            (response) => {
-              if (isDone) return;
-              isDone = true;
+          const reqId = `sp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          port = chrome.runtime.connect({ name: 'studypilot-ai-stream' });
+          keepAlive = setInterval(() => {
+            try { port.postMessage({ action: 'PING' }); } catch (e) {}
+          }, 4000);
+
+          port.onMessage.addListener((msg) => {
+            if (!msg || msg.action === 'PONG' || msg.requestId !== reqId) return;
+            if (!settled) {
+              settled = true;
               clearTimeout(safetyTimer);
-
-              if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.lastError) {
-                console.warn('[Scholar] Chrome runtime message error:', chrome.runtime.lastError.message);
-              }
-
-              if (response && response.success && response.result) {
-                resolve(response.result);
-              } else {
-                const errReason = (response && response.error) || 'Background solve returned empty response.';
-                console.warn('[Scholar] Background solve unavailable:', response);
-                resolve(buildExplicitFailure(errReason));
-              }
+              cleanup();
+              resolve(msg);
             }
-          );
+          });
+
+          port.onDisconnect.addListener(() => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(safetyTimer);
+            if (keepAlive) clearInterval(keepAlive);
+            const lastErr = (chrome.runtime && chrome.runtime.lastError && chrome.runtime.lastError.message) || '';
+            if (/context invalidated/i.test(lastErr)) {
+              resolve({ _portRetryable: false, success: false, error: formatRuntimeError(lastErr) });
+            } else {
+              resolve({ _portRetryable: true, success: false, error: formatRuntimeError(lastErr) });
+            }
+          });
+
+          port.postMessage({ requestId: reqId, action, payload });
         } catch (err) {
+          if (!settled) {
+            settled = true;
+            clearTimeout(safetyTimer);
+            cleanup();
+            const errMsg = (err && err.message) || '';
+            resolve({ _portRetryable: !/context invalidated/i.test(errMsg), success: false, error: formatRuntimeError(errMsg) });
+          }
+        }
+      });
+
+      if (!portAttempt._portRetryable || (portAttempt && portAttempt.result)) {
+        return portAttempt;
+      }
+    }
+
+    if (typeof chrome.runtime.sendMessage !== 'function') {
+      return { success: false, error: 'Chrome messaging API unavailable.' };
+    }
+
+    return new Promise((resolve) => {
+      let isDone = false;
+      const safetyTimer = setTimeout(() => {
+        if (!isDone) {
+          isDone = true;
+          console.warn(`[Scholar] Background relay timed out after ${Math.round(timeoutMs / 1000)}s.`);
+          resolve({ success: false, error: `Background AI timed out after ${Math.round(timeoutMs / 1000)}s.` });
+        }
+      }, timeoutMs);
+
+      try {
+        chrome.runtime.sendMessage({ action, payload }, (response) => {
           if (isDone) return;
           isDone = true;
           clearTimeout(safetyTimer);
-          console.warn('[Scholar] sendMessage exception:', err);
-          resolve(buildExplicitFailure(err.message || 'Runtime sendMessage failed.'));
-        }
-      });
-    }
 
-    return buildExplicitFailure('Chrome runtime unavailable.');
+          const runtimeErrMsg = (chrome.runtime && chrome.runtime.lastError && chrome.runtime.lastError.message) || '';
+          if (runtimeErrMsg) {
+            console.warn('[Scholar] Chrome runtime message error:', runtimeErrMsg);
+          }
+
+          if (response && response.result) {
+            resolve(response);
+          } else {
+            resolve({
+              success: false,
+              error: runtimeErrMsg
+                ? formatRuntimeError(runtimeErrMsg)
+                : ((response && response.error) || 'Background worker returned empty response.')
+            });
+          }
+        });
+      } catch (err) {
+        if (isDone) return;
+        isDone = true;
+        clearTimeout(safetyTimer);
+        console.warn('[Scholar] sendMessage exception:', err);
+        resolve({ success: false, error: formatRuntimeError(err && err.message) });
+      }
+    });
+  }
+
+  async function solveWithBackgroundRelay(question, courseContext, config = {}) {
+    const response = await invokeBackgroundAction('SOLVE_QUESTION_SWARM', { question, courseContext, config }, 54000);
+    if (response && response.success && response.result) {
+      return response.result;
+    }
+    if (response && response.result && !response.result.failed) {
+      return response.result;
+    }
+    return buildExplicitFailure((response && response.error) || (response && response.result && response.result.reasoning) || 'Background AI worker unavailable.');
   }
 
   async function solveQuestion(question, courseContext, config = {}) {
@@ -127,71 +216,17 @@
   }
 
   async function auditDeltaCandidates(payload = {}) {
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      return new Promise((resolve) => {
-        let isDone = false;
-        const timer = setTimeout(() => {
-          if (!isDone) {
-            isDone = true;
-            resolve({ action: 'keep_prior', contradicted: false, reason: 'Delta audit timed out.' });
-          }
-        }, 30000);
-        try {
-          chrome.runtime.sendMessage(
-            { action: 'AUDIT_DELTA_CANDIDATES', payload },
-            (response) => {
-              if (isDone) return;
-              isDone = true;
-              clearTimeout(timer);
-              if (response && response.success && response.result) {
-                resolve(response.result);
-              } else {
-                resolve({ action: 'keep_prior', contradicted: false, reason: (response && response.error) || 'Empty audit response.' });
-              }
-            }
-          );
-        } catch (err) {
-          if (isDone) return;
-          isDone = true;
-          clearTimeout(timer);
-          resolve({ action: 'keep_prior', contradicted: false, reason: err.message || 'Runtime sendMessage error.' });
-        }
-      });
+    const response = await invokeBackgroundAction('AUDIT_DELTA_CANDIDATES', payload, 38000);
+    if (response && response.success && response.result) {
+      return response.result;
     }
-    return { action: 'keep_prior', contradicted: false, reason: 'Chrome runtime unavailable.' };
+    return { action: 'keep_prior', contradicted: false, reason: (response && response.error) || 'Empty audit response.' };
   }
 
   async function challengeAnswerWithSkeptic(payload = {}) {
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      return new Promise((resolve) => {
-        let isDone = false;
-        const timer = setTimeout(() => {
-          if (!isDone) {
-            isDone = true;
-            resolve(null);
-          }
-        }, 32000);
-        try {
-          chrome.runtime.sendMessage(
-            { action: 'CHALLENGE_ANSWER_SKEPTIC', payload },
-            (response) => {
-              if (isDone) return;
-              isDone = true;
-              clearTimeout(timer);
-              if (response && response.success && response.result) {
-                resolve(response.result);
-              } else {
-                resolve(null);
-              }
-            }
-          );
-        } catch (err) {
-          if (isDone) return;
-          isDone = true;
-          clearTimeout(timer);
-          resolve(null);
-        }
-      });
+    const response = await invokeBackgroundAction('CHALLENGE_ANSWER_SKEPTIC', payload, 38000);
+    if (response && response.success && response.result) {
+      return response.result;
     }
     return null;
   }

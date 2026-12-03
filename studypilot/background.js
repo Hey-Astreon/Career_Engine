@@ -137,7 +137,46 @@ function isMoodleUrl(url) {
   );
 }
 
-// 2. Chrome Extension Badge & Shortcut Lifecycle
+// 2. Chrome Extension Badge, Hot-Reload Reinjection & Shortcut Lifecycle
+const LMS_HOST_PATTERNS = [
+  '*://amigo.amityonline.com/*',
+  '*://*.amityonline.com/*',
+  '*://*.moodle.com/*',
+  '*://*.moodlecloud.com/*',
+  '*://*.moodle.org/*'
+];
+
+const CONTENT_SCRIPT_FILES = [
+  'hud-ui.js',
+  'agent/scribe.js',
+  'agent/scholar.js',
+  'agent/auditor.js',
+  'agent/sentry.js',
+  'agent/navigator.js',
+  'agent/inspector.js',
+  'agent/mastermind.js',
+  'content.js'
+];
+
+if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onInstalled && chrome.tabs && chrome.scripting) {
+  chrome.runtime.onInstalled.addListener(async () => {
+    try {
+      const openTabs = await chrome.tabs.query({ url: LMS_HOST_PATTERNS });
+      for (const tab of openTabs) {
+        if (!tab || !tab.id) continue;
+        chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          files: CONTENT_SCRIPT_FILES
+        }).catch(() => {});
+        chrome.scripting.insertCSS({
+          target: { tabId: tab.id },
+          files: ['hud.css']
+        }).catch(() => {});
+      }
+    } catch (e) {}
+  });
+}
+
 if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.onUpdated) {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (changeInfo.status === 'complete' && tab.url) {
@@ -1578,7 +1617,65 @@ Return strictly valid JSON:
   };
 }
 
-// 8. Message Listener for Shadow CSS, AI Council & Forensic Delta Audit
+// 8. Long-Lived Port & Message Listeners for MV3 Stability (Zero 30s Idle Drops)
+async function dispatchAiAction(action, payload = {}) {
+  if (action === 'AUDIT_DELTA_CANDIDATES') {
+    const result = await executeDeltaAuditChallenge(payload || {});
+    return { success: true, result };
+  }
+  if (action === 'CHALLENGE_ANSWER_SKEPTIC') {
+    const result = await executeSkepticAudit(payload || {});
+    return { success: Boolean(result && !result.failed), result };
+  }
+  if (action === 'SOLVE_QUESTION_SWARM') {
+    const { question, courseContext, config } = payload || {};
+    const result = await executeBackgroundAiSolve(question, courseContext, config);
+    return { success: Boolean(result && !result.failed), result, error: result && result.error };
+  }
+  return { success: false, error: `Unknown action: ${action}` };
+}
+
+if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onConnect) {
+  chrome.runtime.onConnect.addListener((port) => {
+    if (!port || port.name !== 'studypilot-ai-stream') return;
+    let alive = true;
+    port.onDisconnect.addListener(() => { alive = false; });
+    port.onMessage.addListener((msg) => {
+      if (!msg || msg.action === 'PING') {
+        if (alive) {
+          try { port.postMessage({ action: 'PONG', ts: Date.now() }); } catch (e) {}
+        }
+        return;
+      }
+      const { requestId, action, payload } = msg;
+      dispatchAiAction(action, payload)
+        .then((res) => {
+          if (alive) {
+            try { port.postMessage({ requestId, ...res }); } catch (e) {}
+          }
+        })
+        .catch((err) => {
+          if (alive) {
+            try {
+              port.postMessage({
+                requestId,
+                success: false,
+                error: (err && err.message) || 'Background AI port execution failed',
+                result: {
+                  failed: true,
+                  selectedKey: null,
+                  confidence: 0,
+                  reasoning: (err && err.message) || 'Background AI port threw unexpected exception.',
+                  engine: 'AI Cascade Unavailable'
+                }
+              });
+            } catch (e) {}
+          }
+        });
+    });
+  });
+}
+
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'GET_SHADOW_CSS') {
@@ -1592,42 +1689,19 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
       return true;
     }
 
-    if (request.action === 'AUDIT_DELTA_CANDIDATES') {
-      executeDeltaAuditChallenge(request.payload || {})
-        .then((result) => sendResponse({ success: true, result }))
+    if (request.action === 'AUDIT_DELTA_CANDIDATES' || request.action === 'CHALLENGE_ANSWER_SKEPTIC' || request.action === 'SOLVE_QUESTION_SWARM') {
+      dispatchAiAction(request.action, request.payload || {})
+        .then((res) => sendResponse(res))
         .catch((err) => {
-          console.error('[StudyPilot Background] Delta audit error:', err);
-          sendResponse({ success: false, error: err.message || 'Delta audit failed' });
-        });
-      return true;
-    }
-
-    if (request.action === 'CHALLENGE_ANSWER_SKEPTIC') {
-      executeSkepticAudit(request.payload || {})
-        .then((result) => sendResponse({ success: !result.failed, result }))
-        .catch((err) => {
-          console.error('[StudyPilot Background] Skeptic challenge error:', err);
-          sendResponse({ success: false, error: err.message || 'Skeptic challenge failed' });
-        });
-      return true;
-    }
-
-    if (request.action === 'SOLVE_QUESTION_SWARM') {
-      const { question, courseContext, config } = request.payload || {};
-      executeBackgroundAiSolve(question, courseContext, config)
-        .then((result) => {
-          sendResponse({ success: !result.failed, result });
-        })
-        .catch((err) => {
-          console.error('[StudyPilot Background] Swarm solve error:', err);
+          console.error(`[StudyPilot Background] ${request.action} error:`, err);
           sendResponse({
             success: false,
-            error: err.message || 'Background solve failed',
+            error: (err && err.message) || 'Background solve failed',
             result: {
               failed: true,
               selectedKey: null,
               confidence: 0,
-              reasoning: err.message || 'Background solve threw unexpected exception.',
+              reasoning: (err && err.message) || 'Background solve threw unexpected exception.',
               engine: 'AI Cascade Unavailable'
             }
           });

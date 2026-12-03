@@ -3629,6 +3629,61 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(hudSrc).toContain("sp-assurance-banner");
       expect(hudSrc).toContain("sp-jump-btn");
       expect(hudSrc).toContain("sp-reaudit-btn");
+
+      // 6. Scholar MV3 Port (studypilot-ai-stream) & explicit 'Extension context invalidated' reload error messaging
+      const bgSrc = fs.readFileSync("studypilot/background.js", "utf8");
+      expect(bgSrc).toContain("port.name !== 'studypilot-ai-stream'");
+      expect(bgSrc).toContain("chrome.runtime.onInstalled.addListener");
+
+      const scholarMod: any = await import("../studypilot/agent/scholar.js");
+      const StudyPilotScholar = scholarMod.default || scholarMod;
+      const originalChrome = (globalThis as any).chrome;
+      try {
+        (globalThis as any).chrome = {
+          runtime: {
+            lastError: { message: "Extension context invalidated." },
+            sendMessage: (_req: any, cb: any) => cb(undefined)
+          }
+        };
+        const invRes = await StudyPilotScholar.solveQuestion(
+          { id: "q1", questionNumber: 1, questionText: "Test?", options: [{ key: "a", cleanText: "A" }] } as any,
+          "Course",
+          {} as any
+        );
+        expect(invRes.failed).toBe(true);
+        expect(invRes.reasoning).toContain("Refresh this tab once (F5)");
+
+        // Verify persistent chrome.runtime.connect port path works cleanly when available
+        let msgHandler: any = null;
+        (globalThis as any).chrome = {
+          runtime: {
+            lastError: null,
+            connect: () => ({
+              onMessage: { addListener: (fn: any) => { msgHandler = fn; } },
+              onDisconnect: { addListener: () => {} },
+              disconnect: () => {},
+              postMessage: (m: any) => {
+                if (m && m.requestId && msgHandler) {
+                  setTimeout(() => msgHandler({
+                    requestId: m.requestId,
+                    success: true,
+                    result: { selectedKey: "b", engine: "Port Verified", confidence: 0.99 }
+                  }), 5);
+                }
+              }
+            })
+          }
+        };
+        const portRes = await StudyPilotScholar.solveQuestion(
+          { id: "q1", questionNumber: 1, questionText: "Test?", options: [{ key: "b", cleanText: "B" }] } as any,
+          "Course",
+          {} as any
+        );
+        expect(portRes.selectedKey).toBe("b");
+        expect(portRes.engine).toBe("Port Verified");
+      } finally {
+        (globalThis as any).chrome = originalChrome;
+      }
     });
   });
 });
