@@ -303,6 +303,78 @@
   font-size: 10.5px;
   line-height: 1.3;
 }
+
+.sp-assurance-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--sp-border);
+  font-size: 10px;
+  font-weight: 600;
+  align-items: center;
+}
+
+.sp-assurance-pill {
+  padding: 2px 6px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.sp-assurance-pill.proven { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+.sp-assurance-pill.verified { background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; }
+.sp-assurance-pill.review { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+
+.sp-log-item.needs-review {
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+
+.sp-log-item.proven {
+  border-color: #a7f3d0;
+}
+
+.sp-log-quote {
+  font-size: 10px;
+  color: #065f46;
+  background: rgba(16, 185, 129, 0.08);
+  border-left: 2px solid #10b981;
+  padding: 3px 6px;
+  margin-top: 2px;
+  border-radius: 0 4px 4px 0;
+  line-height: 1.25;
+}
+
+.sp-log-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.sp-mini-btn {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--sp-border);
+  background: #ffffff;
+  color: var(--sp-ink);
+  cursor: pointer;
+}
+
+.sp-mini-btn:hover {
+  border-color: var(--sp-blue);
+  color: var(--sp-blue);
+}
+
+.sp-mini-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
 `;
 
   class StudyPilotHUD {
@@ -324,6 +396,7 @@
         nextActivityTitle: '',
         nextActivityHref: '',
         hasVideo: false,
+        assurance: null,
         logs: []
       };
 
@@ -404,6 +477,19 @@
       this.render();
     }
 
+    updateAssuranceReport(assurance) {
+      this.data.assurance = assurance || null;
+      this.render();
+    }
+
+    resetSolveState() {
+      this.data.logs = [];
+      this.data.assurance = null;
+      this.data.solvedCount = 0;
+      this.errorMessage = '';
+      this.render();
+    }
+
     setState(newState, payload = {}) {
       this.state = newState;
       if (payload.statusText) this.data.statusText = payload.statusText;
@@ -419,6 +505,13 @@
       if (logContainer) {
         logContainer.scrollTop = logContainer.scrollHeight;
       }
+    }
+
+    updateSolvedLog(questionNumber, updates = {}) {
+      const idx = this.data.logs.findIndex(l => String(l.questionNumber) === String(questionNumber));
+      if (idx === -1) return;
+      this.data.logs[idx] = { ...this.data.logs[idx], ...updates };
+      this.render();
     }
 
     // Draggable Implementation
@@ -757,17 +850,46 @@
           </button>
         ` : ''}
 
+        ${this.data.assurance && this.data.assurance.total > 0 ? `
+          <div class="sp-assurance-banner" id="sp-assurance-banner">
+            <span class="sp-assurance-pill proven">🟢 ${this.data.assurance.provenCount} Proven</span>
+            <span class="sp-assurance-pill verified">🔵 ${this.data.assurance.verifiedCount} Verified</span>
+            ${this.data.assurance.needsReviewCount > 0 ? `
+              <span class="sp-assurance-pill review">🟡 ${this.data.assurance.needsReviewCount} Review (${this.escapeHtml((this.data.assurance.reviewQuestions || []).join(', '))})</span>
+            ` : `
+              <span class="sp-assurance-pill proven">🛡️ 0 Flagged</span>
+            `}
+          </div>
+        ` : ''}
+
         ${this.data.logs.length > 0 ? `
           <div class="sp-log-container">
-            ${this.data.logs.map(log => `
-              <div class="sp-log-item">
+            ${this.data.logs.map(log => {
+              const grade = log.proofGrade || 'VERIFIED';
+              const itemClass = grade === 'NEEDS_REVIEW' ? 'needs-review' : (grade === 'PROVEN' ? 'proven' : '');
+              const gradeColor = grade === 'NEEDS_REVIEW' ? '#b45309' : (grade === 'PROVEN' ? '#065f46' : 'var(--sp-blue)');
+              const markBadge = (log.marks && Number(log.marks) >= 2) ? ` • ${log.marks}m` : '';
+              return `
+              <div class="sp-log-item ${itemClass}">
                 <div class="sp-log-header">
-                  <span>Q${this.escapeHtml(log.questionNumber)} Answer: (${this.escapeHtml(log.selectedKey)})</span>
-                  <span style="font-size: 10px; color: var(--sp-green);">${this.escapeHtml(log.engine || 'Consensus')}</span>
+                  <span>Q${this.escapeHtml(log.questionNumber)}${this.escapeHtml(markBadge)}: (${this.escapeHtml(log.selectedKey)})</span>
+                  <span style="font-size: 10px; color: ${gradeColor};">${this.escapeHtml(log.engine || 'Consensus')}</span>
                 </div>
                 <div class="sp-log-reason">${this.escapeHtml(log.reasoning)}</div>
-              </div>
-            `).join('')}
+                ${log.lectureQuoteVerified && log.lectureQuote ? `
+                  <div class="sp-log-quote">📖 "${this.escapeHtml(log.lectureQuote)}"</div>
+                ` : ''}
+                ${grade === 'NEEDS_REVIEW' && log.skepticNotes ? `
+                  <div style="font-size: 10px; color: #b45309;">⚠️ ${this.escapeHtml(log.skepticNotes)}</div>
+                ` : ''}
+                ${this.pageMode === 'quiz-attempt' && !isBusy ? `
+                  <div class="sp-log-actions">
+                    ${log.questionDomId ? `<button class="sp-mini-btn sp-jump-btn" data-dom-id="${this.escapeHtml(log.questionDomId)}">🎯 Jump</button>` : ''}
+                    <button class="sp-mini-btn sp-reaudit-btn" data-qnum="${this.escapeHtml(log.questionNumber)}" ${log.reauditing ? 'disabled' : ''}>${log.reauditing ? '⏳ Auditing...' : '⚡ Re-Audit'}</button>
+                  </div>
+                ` : ''}
+              </div>`;
+            }).join('')}
           </div>
         ` : ''}
       `;
@@ -862,6 +984,34 @@
             window.__STUDYPILOT_ATTEMPT_QUIZ__();
           }
         };
+      }
+
+      const jumpButtons = this.shadow.querySelectorAll('.sp-jump-btn');
+      if (jumpButtons && jumpButtons.length > 0) {
+        Array.from(jumpButtons).forEach((btn) => {
+          btn.onclick = () => {
+            const domId = btn.getAttribute('data-dom-id');
+            const targetEl = domId ? document.getElementById(domId) : null;
+            if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+              targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              const prevOutline = targetEl.style.outline;
+              targetEl.style.outline = '2px solid #2563eb';
+              setTimeout(() => { targetEl.style.outline = prevOutline || ''; }, 1800);
+            }
+          };
+        });
+      }
+
+      const reauditButtons = this.shadow.querySelectorAll('.sp-reaudit-btn');
+      if (reauditButtons && reauditButtons.length > 0) {
+        Array.from(reauditButtons).forEach((btn) => {
+          btn.onclick = () => {
+            const qNum = btn.getAttribute('data-qnum');
+            if (qNum && typeof window.__STUDYPILOT_REAUDIT_QUESTION__ === 'function') {
+              window.__STUDYPILOT_REAUDIT_QUESTION__(qNum);
+            }
+          };
+        });
       }
     }
 

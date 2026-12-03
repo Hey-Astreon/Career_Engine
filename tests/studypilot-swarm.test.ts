@@ -3517,5 +3517,118 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       } as any, "https://amigo.amityonline.com/mod/book/view.php?id=501");
       expect(frameUrls).toEqual(["https://amigo.amityonline.com/slm/book_frame.html"]);
     });
+
+    it("v5.0 Proof-Driven Engine: symbolic verifier, quote grounding, AI Adversarial Skeptic + Supreme Court flip, weight-first queue & Assurance scorecard", async () => {
+      const bg = await import("../studypilot/background.js");
+      const originalFetch = global.fetch;
+
+      // 1. Safe symbolic math / cache / hex / contrapositive verifier (zero eval)
+      const sym = bg.runSymbolicVerificationChecks({
+        questionText: "A 32-bit physical address references a cache with 256 sets and 64-byte blocks; verify 0x1F and 0b1010 and (4+6)*3 and contrapositive."
+      });
+      expect(sym).toContain("256 = 2^8 (8 bits)");
+      expect(sym).toContain("64 = 2^6 (6 bits)");
+      expect(sym).toContain("Remaining bits = 32 - (8 + 6) = 18");
+      expect(sym).toContain("0x1F = 31 decimal");
+      expect(sym).toContain("0b1010 = 10 decimal");
+      expect(sym).toContain("(4+6)*3 = 30");
+      expect(sym).toContain("Contrapositive");
+
+      // 2. Verbatim quote grounder rejects hallucinated quotes & accepts true lecture excerpts
+      const lecture = "- CarbonLedger Sync Daemon replicates regional Wattage proofs asynchronously over gRPC.";
+      expect(bg.verifyQuoteGrounded("CarbonLedger Sync Daemon replicates regional Wattage proofs asynchronously over gRPC.", lecture).verified).toBe(true);
+      expect(bg.verifyQuoteGrounded("Quantum blockchain synchronously commits over FTP.", lecture).verified).toBe(false);
+
+      // 3. Adversarial Skeptic AI catches echo-chamber consensus error 'a' & Supreme Court flips to 'b'
+      const skepticQ = {
+        id: "q_skeptic_flip",
+        questionNumber: 1,
+        marks: 4,
+        questionText: "Which statement is FALSE regarding immutable interfaces?",
+        options: [
+          { key: "a", cleanText: "Static interface methods run via InterfaceName.method()" },
+          { key: "b", cleanText: "Static interface methods are inherited by implementing classes cleanly" },
+          { key: "c", cleanText: "Interfaces cannot define mutable instance state fields" }
+        ]
+      };
+      let callCount = 0;
+      global.fetch = (async () => {
+        callCount++;
+        if (callCount <= 2) {
+          // Both blind jurors erroneously pick 'a' blindly
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{ message: { content: JSON.stringify({ option_evaluations: { a: "X", b: "Y", c: "Z" }, summary: "Picked a", lecture_quote: "NONE", selectedKey: "a", alternateKey: "b", confidence: 0.94 }) } }],
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ option_evaluations: { a: "X", b: "Y", c: "Z" }, summary: "Picked a", lecture_quote: "NONE", selectedKey: "a", alternateKey: "b", confidence: 0.94 }) }] } }]
+            })
+          } as any;
+        }
+        if (callCount === 3) {
+          // Hostile Adversarial Skeptic proves 'a' is TRUE whereas question asks FALSE, challenging -> 'b'
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{ message: { content: JSON.stringify({ attack_on_chosen: "Option a is TRUE, but question asks FALSE.", rejected_options_steelman: "Option b is FALSE in Java 8+.", lecture_quote: "NONE", challenged: true, confidence: 0.97, betterKey: "b" }) } }],
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ attack_on_chosen: "Option a is TRUE, but question asks FALSE.", rejected_options_steelman: "Option b is FALSE in Java 8+.", lecture_quote: "NONE", challenged: true, confidence: 0.97, betterKey: "b" }) }] } }]
+            })
+          } as any;
+        }
+        // Supreme Court Tie-Breaker upholds Skeptic flip -> 'b'
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: JSON.stringify({ decisive_reasoning: "Option b is false and matches negative prompt.", winnerKey: "b", lecture_quote: "NONE", confidence: 0.99 }) } }],
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ decisive_reasoning: "Option b is false and matches negative prompt.", winnerKey: "b", lecture_quote: "NONE", confidence: 0.99 }) }] } }]
+          })
+        } as any;
+      }) as any;
+
+      try {
+        const res = await bg.executeBackgroundAiSolve(skepticQ, "Java OOP", {
+          groqApiKey: "test-groq",
+          geminiApiKey: "test-gemini",
+          nvidiaApiKey: "test-nvidia",
+          runSkepticAudit: true,
+          isHighStakes: true
+        });
+        expect(res.selectedKey).toBe("b");
+        expect(res.skepticStatus).toBe("escalated-flipped");
+        expect(res.proofGrade).toBe("VERIFIED");
+      } finally {
+        global.fetch = originalFetch;
+      }
+
+      // 4. Assurance Scorecard classifies Proven vs Verified vs Needs Review accurately
+      const summary = StudyPilotAuditor.summarizeAssuranceReport([
+        { proofGrade: "PROVEN", lectureQuoteVerified: true },
+        { proofGrade: "NEEDS_REVIEW", juryQuality: "same-family" },
+        { proofGrade: "VERIFIED", juryQuality: "cross-family" }
+      ] as any, [
+        { questionNumber: 1 },
+        { questionNumber: 17 },
+        { questionNumber: 3 }
+      ] as any);
+      expect(summary.total).toBe(3);
+      expect(summary.provenCount).toBe(1);
+      expect(summary.verifiedCount).toBe(1);
+      expect(summary.needsReviewCount).toBe(1);
+      expect(summary.reviewQuestions).toEqual(["Q17"]);
+
+      // 5. Structural source verification of Weight-First Queue, 12000-char Syllabus Vault & Proof HUD controls
+      const fs = await import("fs");
+      const scribeSrc = fs.readFileSync("studypilot/agent/scribe.js", "utf8");
+      const contentSrc = fs.readFileSync("studypilot/content.js", "utf8");
+      const hudSrc = fs.readFileSync("studypilot/hud-ui.js", "utf8");
+      expect(scribeSrc).toContain("> 12000)");
+      expect(contentSrc).toContain("solveOrder.sort((a, b) => (b.marks - a.marks) || (a.idx - b.idx))");
+      expect(contentSrc).toContain("window.__STUDYPILOT_REAUDIT_QUESTION__ = reAuditSingleQuestion");
+      expect(hudSrc).toContain("sp-assurance-banner");
+      expect(hudSrc).toContain("sp-jump-btn");
+      expect(hudSrc).toContain("sp-reaudit-btn");
+    });
   });
 });

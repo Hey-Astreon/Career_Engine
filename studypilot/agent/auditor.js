@@ -15,6 +15,22 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
+  function propagateProofFields(candidateAnswer, overrides = {}) {
+    return {
+      lectureQuote: (candidateAnswer && candidateAnswer.lectureQuote) || '',
+      lectureQuoteVerified: Boolean(candidateAnswer && candidateAnswer.lectureQuoteVerified),
+      symbolicVerified: Boolean(candidateAnswer && candidateAnswer.symbolicVerified),
+      skepticStatus: (candidateAnswer && candidateAnswer.skepticStatus) || 'not-run',
+      skepticNotes: (candidateAnswer && candidateAnswer.skepticNotes) || '',
+      proofGrade: (candidateAnswer && candidateAnswer.proofGrade) || (
+        (candidateAnswer && (candidateAnswer.juryQuality === 'same-family' || candidateAnswer.juryQuality === 'single-frontier'))
+          ? 'NEEDS_REVIEW'
+          : 'VERIFIED'
+      ),
+      ...overrides
+    };
+  }
+
   function auditAnswer(question, candidateAnswer, retryContext = {}) {
     // Propagate explicit AI failure upstream without guessing.
     if (!candidateAnswer || candidateAnswer.failed) {
@@ -44,6 +60,7 @@
         engine: candidateAnswer.engine || 'Blind Jury',
         councilOutcome: candidateAnswer.councilOutcome || undefined,
         juryQuality: candidateAnswer.juryQuality || undefined,
+        ...propagateProofFields(candidateAnswer),
         auditNotes: ansText ? 'Verified non-empty text answer.' : 'Empty text answer rejected.'
       };
     }
@@ -65,6 +82,7 @@
         engine: candidateAnswer.engine || 'Blind Jury',
         councilOutcome: candidateAnswer.councilOutcome || undefined,
         juryQuality: candidateAnswer.juryQuality || undefined,
+        ...propagateProofFields(candidateAnswer),
         auditNotes: hasMatches ? 'Verified dropdown matching answers.' : 'Missing dropdown matching selections.'
       };
     }
@@ -124,6 +142,7 @@
         councilOutcome: candidateAnswer.councilOutcome || undefined,
         juryQuality: candidateAnswer.juryQuality || undefined,
         provider: candidateAnswer.provider || undefined,
+        ...propagateProofFields(candidateAnswer),
         engine: candidateAnswer.engine || 'Blind Jury'
       };
     }
@@ -190,6 +209,7 @@
       councilOutcome: candidateAnswer.councilOutcome || undefined,
       juryQuality: candidateAnswer.juryQuality || undefined,
       provider: candidateAnswer.provider || undefined,
+      ...propagateProofFields(candidateAnswer),
       engine: candidateAnswer.engine || 'Blind Jury'
     };
   }
@@ -277,8 +297,65 @@
     };
   }
 
+  async function runAdversarialSkepticReview(question, courseContext, auditResult, lectureDigest = '', config = {}) {
+    if (!question || !auditResult || auditResult.failed) return auditResult;
+    const Scholar = (typeof window !== 'undefined' && window.StudyPilotScholar) ? window.StudyPilotScholar : null;
+    if (!Scholar || typeof Scholar.challengeAnswerWithSkeptic !== 'function') {
+      return auditResult;
+    }
+    const challenged = await Scholar.challengeAnswerWithSkeptic({
+      question,
+      courseContext,
+      candidate: auditResult,
+      lectureDigest,
+      useWebGrounding: !lectureDigest,
+      config
+    });
+    if (!challenged || challenged.failed) return auditResult;
+    const verified = auditAnswer(question, challenged);
+    return (verified && !verified.failed) ? verified : auditResult;
+  }
+
+  function summarizeAssuranceReport(auditResults = [], questions = []) {
+    let provenCount = 0;
+    let verifiedCount = 0;
+    let needsReviewCount = 0;
+    const reviewQuestions = [];
+
+    auditResults.forEach((aud, idx) => {
+      if (!aud || aud.failed) {
+        needsReviewCount++;
+        const qNum = questions[idx] ? questions[idx].questionNumber : idx + 1;
+        reviewQuestions.push(`Q${qNum}`);
+        return;
+      }
+      const grade = aud.proofGrade || (
+        (aud.juryQuality === 'same-family' || aud.juryQuality === 'single-frontier' || aud.skepticStatus === 'challenged-unresolved')
+          ? 'NEEDS_REVIEW'
+          : (aud.lectureQuoteVerified || aud.symbolicVerified ? 'PROVEN' : 'VERIFIED')
+      );
+      if (grade === 'PROVEN') provenCount++;
+      else if (grade === 'VERIFIED') verifiedCount++;
+      else {
+        needsReviewCount++;
+        const qNum = questions[idx] ? questions[idx].questionNumber : idx + 1;
+        reviewQuestions.push(`Q${qNum}`);
+      }
+    });
+
+    return {
+      total: auditResults.length,
+      provenCount,
+      verifiedCount,
+      needsReviewCount,
+      reviewQuestions
+    };
+  }
+
   return {
     auditAnswer,
-    resolveVectorCollision
+    resolveVectorCollision,
+    runAdversarialSkepticReview,
+    summarizeAssuranceReport
   };
 });

@@ -161,8 +161,44 @@
     return { action: 'keep_prior', contradicted: false, reason: 'Chrome runtime unavailable.' };
   }
 
+  async function challengeAnswerWithSkeptic(payload = {}) {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      return new Promise((resolve) => {
+        let isDone = false;
+        const timer = setTimeout(() => {
+          if (!isDone) {
+            isDone = true;
+            resolve(null);
+          }
+        }, 32000);
+        try {
+          chrome.runtime.sendMessage(
+            { action: 'CHALLENGE_ANSWER_SKEPTIC', payload },
+            (response) => {
+              if (isDone) return;
+              isDone = true;
+              clearTimeout(timer);
+              if (response && response.success && response.result) {
+                resolve(response.result);
+              } else {
+                resolve(null);
+              }
+            }
+          );
+        } catch (err) {
+          if (isDone) return;
+          isDone = true;
+          clearTimeout(timer);
+          resolve(null);
+        }
+      });
+    }
+    return null;
+  }
+
   return {
     solveQuestion,
-    auditDeltaCandidates
+    auditDeltaCandidates,
+    challengeAnswerWithSkeptic
   };
 });

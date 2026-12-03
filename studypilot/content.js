@@ -17,6 +17,7 @@
   let courseContext = '';
   let currentPageMode = 'unknown';
   let curriculumPlan = { items: [], currentItem: null, nextItem: null };
+  let lastSolveState = null;
 
   // Persistent Attempt Memory & Stagnation Tracking Vault (localStorage with sessionStorage fallback)
   function getQuizId(url = window.location.href) {
@@ -329,7 +330,7 @@
           }
           if (inTitle) score += 2;
         });
-        if (lineHits >= 2 || score >= 6) {
+        if (lineHits >= 2 || score >= 4) {
           scoredLines.push({
             score,
             section: entry.activityTitle || entry.sectionCode || 'Course Lecture',
@@ -345,7 +346,7 @@
     const picked = [];
     let totalLen = 0;
     for (const item of scoredLines) {
-      if (picked.length >= 10 || totalLen + item.line.length + 40 > 2200) break;
+      if (picked.length >= 14 || totalLen + item.line.length + 40 > 3600) break;
       picked.push(`[${item.section}] ${item.line}`);
       totalLen += item.line.length + item.section.length + 5;
     }
@@ -912,10 +913,13 @@
     isSolving = true;
 
     if (activeHud) {
+      if (typeof activeHud.resetSolveState === 'function') {
+        activeHud.resetSolveState();
+      }
       activeHud.setState('solving', {
         total: currentQuestions.length,
         current: 0,
-        statusText: 'Starting 4-Agent Swarm...'
+        statusText: 'Starting 5-Agent Proof Swarm...'
       });
     }
 
@@ -1027,33 +1031,48 @@
         };
       };
 
-      // Phase 1: Parallel Blind Jury + Per-Question RAG + Forensic Diff Adjudication
-      const candidateAudits = [];
+      // Phase 1: Weight-First Parallel Blind Jury + Per-Question RAG + Adversarial Skeptic Critic
+      const candidateAudits = new Array(currentQuestions.length);
       let upgradedDeltaCount = 0;
+      const solveOrder = currentQuestions.map((q, idx) => ({
+        idx,
+        marks: Number(q && q.marks) || 1
+      }));
+      if (stakes.isHighStakes) {
+        // Highest-mark questions execute FIRST so fresh Groq/Gemini Frontier quota protects 4-mark & 2-mark items!
+        solveOrder.sort((a, b) => (b.marks - a.marks) || (a.idx - b.idx));
+      }
 
-      for (let i = 0; i < currentQuestions.length; i++) {
+      for (let step = 0; step < solveOrder.length; step++) {
+        const i = solveOrder[step].idx;
         const q = currentQuestions[i];
         const qNum = String(q.questionNumber || i + 1);
         const lockedKey = constraints.confirmedKeys ? constraints.confirmedKeys[qNum] : null;
 
         if (lockedKey && (pastAttempts.length > 0 || constraints.hasVaultOrPerfect)) {
-          candidateAudits.push({
+          candidateAudits[i] = {
             verified: true,
             selectedKey: lockedKey,
             alternateKey: null,
             confidence: 1.0,
+            proofGrade: 'PROVEN',
+            skepticStatus: 'confirmed',
             reasoning: `[Mastermind Pre-Lock: Verified answer (${lockedKey.toUpperCase()}) reused without wasting API quota]`,
             engine: 'Mastermind Lock'
-          });
+          };
           continue;
         }
 
         if (forensicPlan.active && forensicPlan.immuneLocks && forensicPlan.immuneLocks[qNum]) {
-          candidateAudits.push(forensicPlan.immuneLocks[qNum]);
+          candidateAudits[i] = {
+            proofGrade: 'PROVEN',
+            skepticStatus: 'confirmed',
+            ...forensicPlan.immuneLocks[qNum]
+          };
           continue;
         }
 
-        if (i > 0) {
+        if (step > 0) {
           // Adaptive High-Stakes RPM pacing keeps Groq + Gemini cross-family across 17-30 Q assessments
           const paceMs = (stakes.isHighStakes && currentQuestions.length >= 10)
             ? Math.round(1500 + Math.random() * 500)
@@ -1066,14 +1085,15 @@
         if (activeHud) {
           activeHud.setState('solving', {
             total: currentQuestions.length,
-            current: i + 1,
+            current: step + 1,
             questionNumber: q.questionNumber,
-            statusText: `Blind Jury solving Q${q.questionNumber}${qLectureContext ? ' + Lecture RAG' : ''}...`
+            statusText: `Solving Q${q.questionNumber} (${q.marks || 1}m)${qLectureContext ? ' + RAG' : ''}...`
           });
         }
 
         const prevChoice = lastAttemptSelections ? (lastAttemptSelections[q.questionNumber] || lastAttemptSelections[q.id]) : null;
         const isMultiMarkOrHighStakes = Boolean(stakes.isHighStakes || (q.marks && q.marks >= 2));
+        const shouldAutoSkeptic = Boolean(stakes.isHighStakes && ((q.marks && q.marks >= 2) || !qLectureContext));
         const scholarAns = await Scholar.solveQuestion(q, courseContext, {
           ...config,
           lectureDigest: qLectureContext,
@@ -1082,6 +1102,7 @@
           previousSelections: lastAttemptSelections,
           isRetry: pastAttempts.length > 0,
           isHighStakes: isMultiMarkOrHighStakes,
+          runSkepticAudit: shouldAutoSkeptic,
           marks: q.marks || 1.0
         });
 
@@ -1094,6 +1115,14 @@
         // CRITICAL SAFETY LAW: Never silently guess 'a' or submit when AI Cascade failed completely!
         if (audited && audited.failed) {
           throw new Error(audited.error || audited.reasoning || `AI Council failed on Q${q.questionNumber}. Check API keys/network.`);
+        }
+
+        // If a High-Stakes 1-mark question degraded to Same-Family or Single-Frontier without Skeptic, escalate to Agent 3 Skeptic AI
+        if (stakes.isHighStakes &&
+            (audited.juryQuality === 'same-family' || audited.juryQuality === 'single-frontier') &&
+            (!audited.skepticStatus || audited.skepticStatus === 'not-run') &&
+            typeof Auditor.runAdversarialSkepticReview === 'function') {
+          audited = await Auditor.runAdversarialSkepticReview(q, courseContext, audited, qLectureContext, config);
         }
 
         // Forensic Diff Adjudication on sub-100% Attempt 2+ when Fresh Solve differs from Attempt 1
@@ -1127,7 +1156,7 @@
           }
         }
 
-        candidateAudits.push(audited);
+        candidateAudits[i] = audited;
       }
 
       // Phase 1B: Zero-Diff Contrarian Falsifier Guard (Never blindly resubmit exact sub-100% Attempt 1 clone!)
@@ -1232,9 +1261,16 @@
         if (activeHud) {
           activeHud.addSolvedLog({
             questionNumber: q.questionNumber,
+            questionDomId: q.id,
+            marks: q.marks || 1,
             selectedKey: actuatedOk ? displayKey : `${displayKey} (ERR)`,
             reasoning: consensus.reasoning,
-            engine: consensus.engine
+            engine: consensus.engine,
+            proofGrade: consensus.proofGrade || 'VERIFIED',
+            lectureQuote: consensus.lectureQuote || '',
+            lectureQuoteVerified: Boolean(consensus.lectureQuoteVerified),
+            skepticStatus: consensus.skepticStatus || 'not-run',
+            skepticNotes: consensus.skepticNotes || ''
           });
         }
       }
@@ -1269,6 +1305,9 @@
             juryQuality: aud.juryQuality || undefined,
             councilOutcome: aud.councilOutcome || undefined,
             confidence: typeof aud.confidence === 'number' ? aud.confidence : undefined,
+            proofGrade: aud.proofGrade || undefined,
+            skepticStatus: aud.skepticStatus || undefined,
+            lectureQuoteVerified: Boolean(aud.lectureQuoteVerified),
             ragChars: Number(ragLengths[String(q.questionNumber || fallbackIdx + 1)] || 0),
             reasoning: aud.reasoning ? String(aud.reasoning).slice(0, 320) : undefined,
             alternateKey: aud.alternateKey || undefined
@@ -1284,6 +1323,19 @@
         currentSelectionMeta[rec.key] = rec.meta;
       });
       saveQuizSelections(currentQuizId, currentSelections, currentSelectionMeta, pastAttempts.length + 1);
+      lastSolveState = {
+        quizId: currentQuizId,
+        questions: currentQuestions,
+        audits: finalAudits,
+        ragByQNum,
+        ragLengths,
+        selections: currentSelections,
+        selectionMeta: currentSelectionMeta,
+        pastAttemptsCount: pastAttempts.length + 1,
+        stakes,
+        config,
+        buildSelectionRecord
+      };
 
       // Step 3.5: Agent 6 (The Inspector) Pre-Submission Real Radio/Input Verification
       const InspectorAudit = window.StudyPilotInspector;
@@ -1355,10 +1407,13 @@
       }
 
       if (activeHud) {
+        if (typeof activeHud.updateAssuranceReport === 'function' && Auditor && typeof Auditor.summarizeAssuranceReport === 'function') {
+          activeHud.updateAssuranceReport(Auditor.summarizeAssuranceReport(finalAudits, currentQuestions));
+        }
         if (isHighStakesAssessment) {
           activeHud.setState('idle', {
             total: currentQuestions.length,
-            statusText: `🛡️ All ${currentQuestions.length} answers filled. Auto-submit is disabled on this finite-attempt assessment — review the answers, then click "Finish attempt" yourself. Your remaining attempts stay safe.`
+            statusText: `🛡️ All ${currentQuestions.length} answers filled. Auto-submit is disabled on this finite-attempt assessment — check any amber cards below, then click "Finish attempt" yourself.`
           });
         } else {
           activeHud.setState('complete', {
@@ -1507,6 +1562,82 @@
     toggleStudyPilotHUD(true);
   }, 250);
 
+  async function reAuditSingleQuestion(questionNumber) {
+    if (!lastSolveState || !Array.isArray(lastSolveState.questions)) return null;
+    const idx = lastSolveState.questions.findIndex(q => String(q.questionNumber) === String(questionNumber));
+    if (idx === -1) return null;
+
+    const q = lastSolveState.questions[idx];
+    const qNum = String(q.questionNumber || idx + 1);
+    const Scholar = window.StudyPilotScholar;
+    const Auditor = window.StudyPilotAuditor;
+    const Sentry = window.StudyPilotSentry;
+    if (!Scholar || !Auditor || !Sentry) return null;
+
+    const currentAudit = lastSolveState.audits[idx];
+    const lectureCtx = (lastSolveState.ragByQNum && lastSolveState.ragByQNum[qNum]) || '';
+    if (activeHud && typeof activeHud.updateSolvedLog === 'function') {
+      activeHud.updateSolvedLog(questionNumber, { reauditing: true });
+    }
+
+    try {
+      const refreshed = (typeof Scholar.challengeAnswerWithSkeptic === 'function')
+        ? await Scholar.challengeAnswerWithSkeptic({
+            question: q,
+            courseContext,
+            candidate: currentAudit,
+            lectureDigest: lectureCtx,
+            useWebGrounding: true,
+            config: lastSolveState.config || {}
+          })
+        : null;
+
+      let nextAudit = currentAudit;
+      if (refreshed && !refreshed.failed) {
+        const checked = Auditor.auditAnswer(q, refreshed);
+        if (checked && !checked.failed) nextAudit = checked;
+      }
+
+      const speedMode = (lastSolveState.config && lastSolveState.config.speedMode) || 'humanized';
+      const actuatedOk = await Sentry.actuateSelection(q, nextAudit, speedMode);
+      lastSolveState.audits[idx] = nextAudit;
+
+      if (typeof lastSolveState.buildSelectionRecord === 'function') {
+        const rec = lastSolveState.buildSelectionRecord(q, nextAudit, idx);
+        lastSolveState.selections[rec.key] = rec.chosenKey;
+        lastSolveState.selectionMeta[rec.key] = rec.meta;
+        saveQuizSelections(lastSolveState.quizId, lastSolveState.selections, lastSolveState.selectionMeta, lastSolveState.pastAttemptsCount);
+      }
+
+      const displayKey = (q.isMultipleChoice && Array.isArray(nextAudit.selectedKeys) && nextAudit.selectedKeys.length > 0)
+        ? nextAudit.selectedKeys.map(k => String(k).toUpperCase()).join('+')
+        : String(nextAudit.selectedKey || '').toUpperCase();
+
+      if (activeHud && typeof activeHud.updateSolvedLog === 'function') {
+        activeHud.updateSolvedLog(questionNumber, {
+          reauditing: false,
+          selectedKey: actuatedOk ? displayKey : `${displayKey} (ERR)`,
+          reasoning: nextAudit.reasoning,
+          engine: nextAudit.engine,
+          proofGrade: nextAudit.proofGrade || 'VERIFIED',
+          lectureQuote: nextAudit.lectureQuote || '',
+          lectureQuoteVerified: Boolean(nextAudit.lectureQuoteVerified),
+          skepticStatus: nextAudit.skepticStatus || 'not-run',
+          skepticNotes: nextAudit.skepticNotes || ''
+        });
+      }
+      if (activeHud && typeof activeHud.updateAssuranceReport === 'function' && typeof Auditor.summarizeAssuranceReport === 'function') {
+        activeHud.updateAssuranceReport(Auditor.summarizeAssuranceReport(lastSolveState.audits, lastSolveState.questions));
+      }
+      return nextAudit;
+    } catch (e) {
+      if (activeHud && typeof activeHud.updateSolvedLog === 'function') {
+        activeHud.updateSolvedLog(questionNumber, { reauditing: false });
+      }
+      return null;
+    }
+  }
+
   // Global test bridge
   window.__STUDYPILOT_TOGGLE_HUD__ = toggleStudyPilotHUD;
   window.__STUDYPILOT_AUTO_SOLVE__ = executeSwarmAutoSolve;
@@ -1516,4 +1647,5 @@
   window.__STUDYPILOT_NAVIGATE_NEXT__ = navigateNext;
   window.__STUDYPILOT_SUBMIT_SUMMARY__ = submitSummary;
   window.__STUDYPILOT_ATTEMPT_QUIZ__ = attemptQuiz;
+  window.__STUDYPILOT_REAUDIT_QUESTION__ = reAuditSingleQuestion;
 })();

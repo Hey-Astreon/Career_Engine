@@ -262,9 +262,146 @@ function isOptionTextExcluded(optionText, excludedOptionTexts = []) {
   return excludedOptionTexts.some(ex => String(ex || '').toLowerCase().replace(/\s+/g, ' ').trim() === norm);
 }
 
+// 3B. Safe Deterministic Symbolic & Mathematical Verification Helper (Zero eval, Zero Hardcoded Answers)
+function safeParseMathExpr(exprRaw) {
+  const s = String(exprRaw || '').replace(/\s+/g, '');
+  if (!s || s.length > 64 || /[^0-9+\-*/().^]/.test(s)) return null;
+  let pos = 0;
+  function parseExpr() {
+    let left = parseTerm();
+    if (left === null) return null;
+    while (pos < s.length && (s[pos] === '+' || s[pos] === '-')) {
+      const op = s[pos++];
+      const right = parseTerm();
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+  function parseTerm() {
+    let left = parsePower();
+    if (left === null) return null;
+    while (pos < s.length && (s[pos] === '*' || s[pos] === '/')) {
+      const op = s[pos++];
+      const right = parsePower();
+      if (right === null || (op === '/' && right === 0)) return null;
+      left = op === '*' ? left * right : left / right;
+    }
+    return left;
+  }
+  function parsePower() {
+    let base = parseFactor();
+    if (base === null) return null;
+    if (pos < s.length && s[pos] === '^') {
+      pos++;
+      const exp = parsePower();
+      if (exp === null || Math.abs(exp) > 32) return null;
+      return Math.pow(base, exp);
+    }
+    return base;
+  }
+  function parseFactor() {
+    if (s[pos] === '(') {
+      pos++;
+      const inner = parseExpr();
+      if (s[pos] !== ')') return null;
+      pos++;
+      return inner;
+    }
+    if (s[pos] === '-') {
+      pos++;
+      const neg = parseFactor();
+      return neg === null ? null : -neg;
+    }
+    const start = pos;
+    while (pos < s.length && /[0-9.]/.test(s[pos])) pos++;
+    if (pos === start) return null;
+    const num = Number(s.slice(start, pos));
+    return Number.isFinite(num) ? num : null;
+  }
+  const val = parseExpr();
+  return pos === s.length && Number.isFinite(val) ? val : null;
+}
+
+function runSymbolicVerificationChecks(question) {
+  if (!question || !question.questionText) return '';
+  const text = String(question.questionText);
+  const facts = [];
+
+  // A. Exact power-of-2 bit-width conversions (address spaces, cache sets, block offsets, CIDR hosts)
+  const pow2Matches = Array.from(text.matchAll(/\b(\d{2,7})[\s\-]*(?:sets?|blocks?|bytes?|words?|pages?|frames?|entries|ways?)\b/gi));
+  const seenVals = new Set();
+  for (const m of pow2Matches) {
+    const n = parseInt(m[1], 10);
+    if (n > 0 && (n & (n - 1)) === 0 && !seenVals.has(n)) {
+      seenVals.add(n);
+      facts.push(`${n} = 2^${Math.round(Math.log2(n))} (${Math.round(Math.log2(n))} bits)`);
+    }
+  }
+  const addrMatch = text.match(/\b(\d{1,3})-bit\s+(?:physical|virtual|logical|memory|ip)?\s*address/i);
+  if (addrMatch && seenVals.size >= 2) {
+    const totalBits = parseInt(addrMatch[1], 10);
+    const bitTerms = Array.from(seenVals).filter(v => v >= 2 && v <= 65536).map(v => Math.round(Math.log2(v)));
+    if (bitTerms.length >= 2) {
+      const sumSub = bitTerms.reduce((a, b) => a + b, 0);
+      if (sumSub < totalBits) {
+        facts.push(`Remaining bits = ${totalBits} - (${bitTerms.join(' + ')}) = ${totalBits - sumSub}`);
+      }
+    }
+  }
+
+  // B. Explicit hex / binary literals
+  const hexMatches = Array.from(new Set(text.match(/\b0x[0-9a-f]{1,8}\b/gi) || []));
+  hexMatches.slice(0, 4).forEach(hx => facts.push(`${hx} = ${parseInt(hx, 16)} decimal`));
+  const binMatches = Array.from(new Set(text.match(/\b0b[01]{2,16}\b/gi) || []));
+  binMatches.slice(0, 4).forEach(bn => facts.push(`${bn} = ${parseInt(bn.slice(2), 2)} decimal`));
+
+  // C. Explicit parenthesized/operator numeric expressions
+  const exprMatches = text.match(/(?:\(*\s*\d+(?:\.\d+)?\s*(?:[\+\-\*\/\^]\s*\(*\s*\d+(?:\.\d+)?\s*\)*){1,5})/g) || [];
+  exprMatches.slice(0, 3).forEach(ex => {
+    const compacted = ex.replace(/\s+/g, '');
+    if (/^\d+(?:\-\d+)+$/.test(compacted)) return; // skip hyphenated ranges or dates like 2026-12-03
+    const res = safeParseMathExpr(ex);
+    if (res !== null) facts.push(`${compacted} = ${Number.isInteger(res) ? res : Number(res.toFixed(4))}`);
+  });
+
+  // D. Propositional contrapositive identity guard
+  if (/contrapositive/i.test(text)) {
+    facts.push('Logical identity: Contrapositive of (A -> B) is strictly (!B -> !A); converse is (B -> A); inverse is (!A -> !B).');
+  }
+
+  return facts.length > 0 ? facts.join(' | ') : '';
+}
+
+function verifyQuoteGrounded(rawQuote, lectureDigest) {
+  const q = String(rawQuote || '').trim().replace(/^["'\u201C\u201D]+|["'\u201C\u201D]+$/g, '');
+  if (!q || /^none$/i.test(q) || q.length < 14 || !lectureDigest) {
+    return { quote: '', verified: false };
+  }
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const nQuote = norm(q);
+  const nLecture = norm(lectureDigest);
+  if (!nQuote || nQuote.length < 12) return { quote: '', verified: false };
+  if (nLecture.includes(nQuote)) {
+    return { quote: q.slice(0, 220), verified: true };
+  }
+  const words = nQuote.split(' ').filter(w => w.length >= 4);
+  if (words.length >= 3) {
+    const hits = words.filter(w => nLecture.includes(w));
+    if (hits.length >= Math.max(3, Math.ceil(words.length * 0.72))) {
+      return { quote: q.slice(0, 220), verified: true };
+    }
+  }
+  return { quote: '', verified: false };
+}
+
 // 4. Universal Think-First Prompt Architecture (Zero Hardcoded Cheat-Sheets)
 function buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, userConfig = {}) {
   const cleanCourse = courseContext || 'University / Undergraduate Academic Course';
+  const symbolicFacts = runSymbolicVerificationChecks(question);
+  const mathBlock = symbolicFacts
+    ? `\n=== DETERMINISTIC VERIFICATION WORKSHEET (COMPUTED FACTS) ===\n${symbolicFacts}\n`
+    : '';
   const lectureBlock = userConfig && userConfig.lectureDigest
     ? `\n=== RETRIEVED COURSE LECTURE / SLM REFERENCE EXCERPT (GROUND TRUTH WHEN RELEVANT) ===\n${userConfig.lectureDigest}\n`
     : '';
@@ -284,6 +421,7 @@ Return strictly valid JSON with keys in this exact order:
   "step_by_step_derivation": "Rigorous calculation, code trace, or textbook derivation reaching the exact answer.",
   "format_check": "Verify expected unit, port/protocol, case sensitivity, or concise phrasing.",
   "confidence": 0.96,
+  "lecture_quote": "EXACT verbatim substring copied from Retrieved Course Lecture Excerpt that proves the answer, or 'NONE'",
   "summary": "1 concise sentence explaining the derivation.",
   "selectedKey": "<exact concise answer string or number committed AFTER derivation>"
 }`;
@@ -308,6 +446,7 @@ Return strictly valid JSON with keys in this exact order:
 ${rowAnalysisEntries}
   },
   "confidence": 0.96,
+  "lecture_quote": "EXACT verbatim substring copied from Retrieved Course Lecture Excerpt that proves the answer, or 'NONE'",
   "summary": "1-2 concise sentences summarizing the verified row matches.",
   "selectedMatches": {
 ${selectedMatchesEntries}
@@ -325,6 +464,7 @@ ${optEvalEntries}
   },
   "trap_audit": "Verify you selected ALL true statements matching the question constraint and zero false distractors.",
   "confidence": 0.96,
+  "lecture_quote": "EXACT verbatim substring copied from Retrieved Course Lecture Excerpt that proves the answer, or 'NONE'",
   "summary": "1-2 concise sentences explaining why this set of choices is strictly correct.",
   "alternateKey": "single most plausible backup letter",
   "selectedKeys": ["all verified lowercase letters in order, e.g. ['a', 'c']"],
@@ -342,6 +482,7 @@ ${optEvalEntries}
   },
   "trap_audit": "Check composite options ('Both X & Y', 'All of the above', 'None of the above'): if multiple statements evaluate TRUE above and a composite covers them, choose the composite! If asking NOT/INCORRECT, verify the single FALSE statement.",
   "confidence": 0.96,
+  "lecture_quote": "EXACT verbatim substring copied from Retrieved Course Lecture Excerpt that proves the answer, or 'NONE'",
   "summary": "1-2 concise sentences justifying the final answer.",
   "alternateKey": "second-most plausible lowercase option letter",
   "selectedKey": "single final lowercase option letter chosen strictly from your option_evaluations & trap_audit above"
@@ -349,7 +490,7 @@ ${optEvalEntries}
   }
 
   return `Academic Course & Module Context: ${cleanCourse}
-${marksHeader}${lectureBlock}${excludedBlock}${strictBlock}
+${marksHeader}${mathBlock}${lectureBlock}${excludedBlock}${strictBlock}
 Question: ${question.questionText}
 Options:
 ${optionsStr}
@@ -372,10 +513,12 @@ function normalizeSolvedResult(parsed, question, fallbackEngine, providerName, m
 
   const summaryReason = parsed.summary || parsed.reasoning || parsed.decisive_reasoning || '';
   const analysisSnapshot = parsed.option_evaluations || parsed.row_analysis || parsed.step_by_step_derivation || null;
+  const rawLectureQuote = parsed.lecture_quote || parsed.lecture_grounding || '';
   const fullProof = {
     domain_interpretation: parsed.domain_interpretation || '',
     analysis: analysisSnapshot,
     trap_audit: parsed.trap_audit || '',
+    lecture_quote: rawLectureQuote,
     summary: summaryReason
   };
 
@@ -388,6 +531,7 @@ function normalizeSolvedResult(parsed, question, fallbackEngine, providerName, m
       alternateKey: null,
       reasoning: summaryReason || `Solved dropdown matching via ${fallbackEngine}.`,
       confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.94,
+      lectureQuote: /^none$/i.test(String(rawLectureQuote || '').trim()) ? '' : String(rawLectureQuote || '').trim(),
       provider: providerName,
       modelName,
       engine: fallbackEngine,
@@ -403,6 +547,7 @@ function normalizeSolvedResult(parsed, question, fallbackEngine, providerName, m
       alternateKey: null,
       reasoning: summaryReason || `Solved short-answer via ${fallbackEngine}.`,
       confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.94,
+      lectureQuote: /^none$/i.test(String(rawLectureQuote || '').trim()) ? '' : String(rawLectureQuote || '').trim(),
       provider: providerName,
       modelName,
       engine: fallbackEngine,
@@ -436,6 +581,7 @@ function normalizeSolvedResult(parsed, question, fallbackEngine, providerName, m
       alternateKey: altKey,
       reasoning: summaryReason || `Verified multi-selection via ${fallbackEngine}.`,
       confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.95,
+      lectureQuote: /^none$/i.test(String(rawLectureQuote || '').trim()) ? '' : String(rawLectureQuote || '').trim(),
       provider: providerName,
       modelName,
       engine: fallbackEngine,
@@ -457,6 +603,7 @@ function normalizeSolvedResult(parsed, question, fallbackEngine, providerName, m
     alternateKey: altKey,
     reasoning: summaryReason || `Solved via ${fallbackEngine}.`,
     confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.95,
+    lectureQuote: /^none$/i.test(String(rawLectureQuote || '').trim()) ? '' : String(rawLectureQuote || '').trim(),
     provider: providerName,
     modelName,
     engine: fallbackEngine,
@@ -505,7 +652,7 @@ function isResultDisproven(result, question, excludedTexts) {
 }
 
 // 6. Resilient Raw Model Network Caller
-async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt, apiKey, timeoutMs = 10000, diagnostics = [] }) {
+async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt, apiKey, timeoutMs = 10000, diagnostics = [], useWebGrounding = false }) {
   if (!apiKey) return null;
   if (isModelOnCooldown(provider, modelName)) {
     diagnostics.push(`${provider}/${modelName}:cooldown`);
@@ -520,10 +667,17 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
     if (provider === 'gemini' || provider === 'gemini-lite') {
       url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
       const combinedPrompt = systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt;
-      bodyObj = {
-        contents: [{ parts: [{ text: combinedPrompt }] }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0.0 }
-      };
+      // Gemini Search Grounding does not allow responseMimeType=application/json simultaneously
+      bodyObj = useWebGrounding && provider === 'gemini'
+        ? {
+            contents: [{ parts: [{ text: combinedPrompt }] }],
+            tools: [{ google_search: {} }],
+            generationConfig: { temperature: 0.0 }
+          }
+        : {
+            contents: [{ parts: [{ text: combinedPrompt }] }],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.0 }
+          };
     } else if (provider === 'cerebras') {
       url = 'https://api.cerebras.ai/v1/chat/completions';
       headers['Authorization'] = `Bearer ${apiKey}`;
@@ -570,13 +724,17 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
       body: JSON.stringify(bodyObj)
     }, timeoutMs);
 
-    // If strict response_format rejected output (400 json_validate_failed), retry cleanly once without response_format
-    if (res && res.status === 400 && bodyObj && bodyObj.response_format) {
+    // If strict response_format or Search Grounding tool was rejected (400), retry cleanly as plain text JSON once
+    if (res && res.status === 400 && bodyObj && (bodyObj.response_format || bodyObj.tools)) {
       let errTxt = '';
       try { errTxt = typeof res.text === 'function' ? await res.text() : ''; } catch (e) {}
-      if (!errTxt || /json_validate_failed|json/i.test(errTxt)) {
+      if (!errTxt || /json_validate_failed|json|tool|search/i.test(errTxt)) {
         const relaxedBody = { ...bodyObj };
         delete relaxedBody.response_format;
+        if (relaxedBody.tools) {
+          delete relaxedBody.tools;
+          relaxedBody.generationConfig = { responseMimeType: 'application/json', temperature: 0.0 };
+        }
         res = await fetchWithTimeout(url, {
           method: 'POST',
           headers,
@@ -674,7 +832,7 @@ async function solveViaSlot(slot, systemPrompt, userPrompt, question, diagnostic
   return null;
 }
 
-async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagnostics, excludeList = [], deadlineTs = Date.now() + 28000, question = null, excludedTexts = []) {
+async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagnostics, excludeList = [], deadlineTs = Date.now() + 28000, question = null, excludedTexts = [], callOptions = {}) {
   const exclusions = Array.isArray(excludeList) ? excludeList.filter(Boolean) : (excludeList ? [excludeList] : []);
   const excludedProviders = new Set(exclusions.map(e => typeof e === 'string' ? e : e.provider).filter(Boolean));
   const excludedFamilies = new Set(Array.from(excludedProviders).map(p => getModelFamily(p)));
@@ -708,7 +866,8 @@ async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagno
         userPrompt,
         apiKey: slot.apiKey,
         timeoutMs: Math.min(slot.timeoutMs, remainingMs),
-        diagnostics
+        diagnostics,
+        useWebGrounding: Boolean(callOptions && callOptions.useWebGrounding)
       });
       if (raw && raw.parsed) {
         if (question) {
@@ -751,8 +910,39 @@ Trap Check: ${proof.trap_audit || 'N/A'}
 Summary: ${juror.reasoning || ''}`;
 }
 
+function attachProofMetadata(result, question, lectureDigest = '', symbolicFacts = '') {
+  if (!result || result.failed) return result;
+  const qCheck = verifyQuoteGrounded(result.lectureQuote || (result.proof && result.proof.lecture_quote) || '', lectureDigest);
+  const lectureQuote = qCheck.verified ? qCheck.quote : '';
+  const lectureQuoteVerified = Boolean(qCheck.verified);
+  const symbolicVerified = Boolean(symbolicFacts && symbolicFacts.length > 0);
+  const skepticStatus = result.skepticStatus || 'not-run';
+
+  const hasWeakSignal = result.juryQuality === 'same-family' ||
+    result.juryQuality === 'single-frontier' ||
+    result.councilOutcome === 'split-keep-primary' ||
+    skepticStatus === 'challenged-unresolved';
+
+  let proofGrade = 'VERIFIED';
+  if (hasWeakSignal) {
+    proofGrade = 'NEEDS_REVIEW';
+  } else if (lectureQuoteVerified || symbolicVerified || skepticStatus === 'confirmed' || skepticStatus === 'escalated-kept' || skepticStatus === 'escalated-flipped') {
+    proofGrade = (lectureQuoteVerified || symbolicVerified) ? 'PROVEN' : 'VERIFIED';
+  }
+
+  return {
+    ...result,
+    lectureQuote,
+    lectureQuoteVerified,
+    symbolicVerified,
+    skepticStatus,
+    proofGrade
+  };
+}
+
 async function executeBackgroundAiSolve(question, courseContext, userConfig = {}) {
-  const deadlineTs = Date.now() + 38000;
+  const isWeighted = Boolean(question && question.marks && question.marks >= 2);
+  const deadlineTs = Date.now() + (isWeighted ? 46000 : 38000);
   const options = Array.isArray(question && question.options) ? question.options : [];
   const excludedTexts = Array.isArray(userConfig.excludedOptionTexts) ? userConfig.excludedOptionTexts : [];
 
@@ -770,6 +960,7 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
 
   const diagnostics = [];
   const slots = getProviderSlots(userConfig);
+  const symbolicFacts = runSymbolicVerificationChecks(question);
   const prompt = buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, userConfig);
   const blindSystem = 'You are an elite university subject-matter expert solving an academic exam from first principles. Output strictly valid JSON matching the requested schema, completing step-by-step option analysis BEFORE committing to the final answer field at the end.';
 
@@ -777,10 +968,11 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
   const slotA = slots[0] || null;
   const slotB = slots[1] || null;
 
-  // On High-Stakes / multi-mark questions, if primary slotA (e.g. Groq) is only in a brief <=4.5s cooldown, wait briefly so cross-family diversity holds!
+  // Weight-First Quota Protection: on multi-mark high-stakes questions, wait up to 12.5s for Frontier cooldown rather than degrading to same-family!
   if (userConfig && userConfig.isHighStakes && slotA) {
     const soonestWait = getSoonestCooldownMs(slotA);
-    if (soonestWait > 0 && soonestWait <= 4500 && Date.now() + soonestWait + 12000 < deadlineTs) {
+    const maxPatienceMs = isWeighted ? 12500 : 4500;
+    if (soonestWait > 0 && soonestWait <= maxPatienceMs && Date.now() + soonestWait + 12000 < deadlineTs) {
       await new Promise(r => setTimeout(r, soonestWait + 120));
     }
   }
@@ -845,18 +1037,37 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     };
   }
 
+  const finishSolve = async (winnerObj) => {
+    let resolved = winnerObj;
+    const lectureText = (userConfig && userConfig.lectureDigest) || '';
+    const shouldSkeptic = Boolean(userConfig && userConfig.runSkepticAudit && Date.now() + 3500 < deadlineTs);
+    if (shouldSkeptic && resolved && !resolved.failed) {
+      resolved = await executeSkepticAudit({
+        question,
+        courseContext,
+        candidate: resolved,
+        lectureDigest: lectureText,
+        symbolicFacts,
+        excludedOptionTexts: excludedTexts,
+        useWebGrounding: !lectureText,
+        config: userConfig
+      }, deadlineTs);
+    }
+    return attachProofMetadata(resolved, question, lectureText, symbolicFacts);
+  };
+
   // Only one provider family responded
   if (jurorA && !jurorB) {
     jurorA.councilOutcome = 'single-frontier';
     jurorA.juryQuality = 'single-frontier';
     jurorA.providerDiagnostics = diagnostics;
-    return jurorA;
+    return finishSolve(jurorA);
   }
   if (!jurorA && jurorB) {
     jurorB.councilOutcome = 'single-frontier';
     jurorB.juryQuality = 'single-frontier';
     jurorB.providerDiagnostics = diagnostics;
-    return jurorB;
+    return finishSolve(jurorB);
   }
 
   // Both Juror A & Juror B solved completely blindly from scratch -> Compare canonical signatures!
@@ -877,7 +1088,7 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
       ? `Blind Jury (${jurorA.provider} + ${jurorB.provider})`
       : `Same-Family Verify (${jurorA.provider} + ${jurorB.provider})`;
     jurorA.providerDiagnostics = diagnostics;
-    return jurorA;
+    return finishSolve(jurorA);
   }
 
   // Stage 2: Disagreement Detected! Independent 3rd-Model Devil's Advocate Arbiter critiques BOTH blind proofs!
@@ -968,7 +1179,7 @@ ${arbiterSchema}`;
       winner.auditorCritique = arbiterParsed.flaw_in_case_a || arbiterParsed.flaw_in_case_b || `Resolved split (${sigA} vs ${sigB}).`;
       winner.engine = `Adversarial Arbiter (${winner.provider})`;
       winner.providerDiagnostics = diagnostics;
-      return winner;
+      return finishSolve(winner);
     }
   }
 
@@ -980,7 +1191,216 @@ ${arbiterSchema}`;
   preferred.juryQuality = 'single-frontier';
   preferred.auditorCritique = `Split between ${jurorA.provider} (${sigA}) and ${jurorB.provider} (${sigB}); Arbiter unavailable.`;
   preferred.providerDiagnostics = diagnostics;
-  return preferred;
+  return finishSolve(preferred);
+}
+
+// 7C. StudyPilot v5.0 Agent 3 AI Adversarial Skeptic (Falsifier + Steelman + Supreme Court Escalation)
+async function executeSkepticAudit(payload = {}, deadlineOverride = null) {
+  const {
+    question,
+    courseContext = '',
+    candidate = null,
+    lectureDigest = '',
+    symbolicFacts = '',
+    excludedOptionTexts = [],
+    useWebGrounding = false,
+    config = {}
+  } = payload;
+
+  if (!question || !candidate || candidate.failed) {
+    return candidate || { failed: true, selectedKey: null, reasoning: 'Missing candidate for Skeptic audit.' };
+  }
+
+  const deadlineTs = deadlineOverride || (Date.now() + 26000);
+  const diagnostics = [];
+  const slots = getProviderSlots(config);
+  const options = Array.isArray(question.options) ? question.options : [];
+  const computedFacts = symbolicFacts || runSymbolicVerificationChecks(question);
+  const mathBlock = computedFacts ? `\nDETERMINISTIC MATH WORKSHEET:\n${computedFacts}\n` : '';
+  const lectureBlock = lectureDigest
+    ? `\nRETRIEVED COURSE LECTURE EXCERPT:\n${lectureDigest}\n`
+    : '';
+
+  const candSig = getCanonicalAnswerSignature(candidate, question);
+  const optionsStr = options.length > 0
+    ? options.map(o => `(${o.key}) ${o.cleanText}`).join('\n')
+    : (Array.isArray(question.selectControls)
+      ? question.selectControls.map(sc => `Row ${sc.index} ("${sc.prompt}"): [${sc.choices.map(c => c.text).join(', ')}]`).join('\n')
+      : '(Short-answer prompt)');
+  const candText = question.questionType === 'select'
+    ? JSON.stringify(candidate.selectedMatches || '')
+    : (question.isMultipleChoice && Array.isArray(candidate.selectedKeys)
+      ? candidate.selectedKeys.map(k => `(${k.toUpperCase()})`).join('+')
+      : `(${String(candidate.selectedKey || '').toUpperCase()}) ${((options.find(o => o.key.toLowerCase() === String(candidate.selectedKey || '').toLowerCase()) || {}).cleanText) || ''}`);
+
+  let skepticSchema = `{
+  "attack_on_chosen": "Try to prove the chosen answer WRONG via counterexamples, exceptions, negative wording (NOT/EXCEPT), or course text.",
+  "rejected_options_steelman": "Strongest honest argument for each unselected option; check if ANY unselected option fits better.",
+  "lecture_quote": "EXACT verbatim substring copied from Retrieved Course Lecture Excerpt that settles the answer, or 'NONE'",
+  "challenged": false,
+  "confidence": 0.95,
+  "betterKey": "lowercase option letter ONLY if challenged=true, else ''"
+}`;
+  if (question.questionType === 'text') {
+    skepticSchema = `{
+  "attack_on_chosen": "...",
+  "lecture_quote": "...",
+  "challenged": false,
+  "confidence": 0.95,
+  "betterKey": "<exact corrected answer string ONLY if challenged=true, else ''>"
+}`;
+  } else if (question.isMultipleChoice) {
+    skepticSchema = `{
+  "attack_on_chosen": "...",
+  "rejected_options_steelman": "...",
+  "lecture_quote": "...",
+  "challenged": false,
+  "confidence": 0.95,
+  "betterKeys": ["all verified lowercase option letters if challenged=true"],
+  "betterKey": "primary letter if challenged=true"
+}`;
+  } else if (question.questionType === 'select') {
+    skepticSchema = `{
+  "attack_on_chosen": "...",
+  "lecture_quote": "...",
+  "challenged": false,
+  "confidence": 0.95,
+  "betterMatches": {"0": "<exact corrected choice text>"}
+}`;
+  }
+
+  const skepticPrompt = `Academic Course: ${courseContext || 'University Academic Assessment'} (${question.marks || 1} Marks)
+${mathBlock}${lectureBlock}Question: ${question.questionText}
+Options / Controls:
+${optionsStr}
+
+TENTATIVE ANSWER TO FALSIFY (${candidate.engine || 'Jury'}):
+${candText}
+Jury Summary: ${candidate.reasoning || ''}
+
+ROLE (Hostile Adversarial Academic Examiner):
+Assume the tentative answer above MIGHT contain a hidden blunder (a misread NOT/EXCEPT/FALSE, wrong definition, quantifier trap like always/only/never, compiler rule, or math error).
+1. Ruthlessly try to DISPROVE ${candText}.
+2. Steelman the alternatives.
+3. Set "challenged": true ONLY if you find a clear concrete error and can defend a strictly superior answer with confidence >= 0.85. Otherwise set "challenged": false and quote supporting proof.
+Return strictly valid JSON:
+${skepticSchema}`;
+
+  const skepticSys = 'You are an Adversarial Academic Skeptic. Your job is to expose hidden errors even when prior AI models agreed. Return strictly valid JSON.';
+  const excludeCand = candidate.provider && candidate.modelName ? [{ provider: candidate.provider, modelName: candidate.modelName }] : [];
+  const skHit = await runFirstAvailableProvider(slots, skepticSys, skepticPrompt, diagnostics, excludeCand, deadlineTs, null, [], { useWebGrounding });
+  const skParsed = skHit && (skHit.parsed || (skHit.raw && skHit.raw.parsed));
+
+  if (!skParsed) {
+    return attachProofMetadata({
+      ...candidate,
+      skepticStatus: 'unavailable',
+      skepticNotes: 'Adversarial Skeptic unavailable or timed out.'
+    }, question, lectureDigest, computedFacts);
+  }
+
+  const skProvider = (skHit && (skHit.provider || (skHit.raw && skHit.raw.provider))) || 'ai';
+  const skModel = (skHit && (skHit.modelName || (skHit.raw && skHit.raw.modelName))) || '';
+  const skQuote = skParsed.lecture_quote && !/^none$/i.test(String(skParsed.lecture_quote).trim())
+    ? String(skParsed.lecture_quote).trim()
+    : '';
+  const bestQuote = verifyQuoteGrounded(skQuote, lectureDigest).verified ? skQuote : (candidate.lectureQuote || '');
+
+  const isChallenged = skParsed.challenged === true && (typeof skParsed.confidence !== 'number' || skParsed.confidence >= 0.85);
+  if (!isChallenged) {
+    return attachProofMetadata({
+      ...candidate,
+      lectureQuote: bestQuote,
+      confidence: Math.max(candidate.confidence || 0.94, 0.98),
+      skepticStatus: 'confirmed',
+      skepticNotes: skParsed.attack_on_chosen || 'Adversarial Skeptic tried to disprove this choice and found zero flaws.',
+      engine: `${candidate.engine || 'Blind Jury'} + Skeptic✓ (${skProvider})`
+    }, question, lectureDigest, computedFacts);
+  }
+
+  // Normalize Skeptic's counter-proposal cleanly
+  const counterRaw = {
+    ...skParsed,
+    selectedKey: skParsed.betterKey || skParsed.alternateKey || skParsed.winnerKey,
+    selectedKeys: skParsed.betterKeys || skParsed.alternateKeys || skParsed.winnerKeys,
+    selectedMatches: skParsed.betterMatches || skParsed.alternateMatches || skParsed.winnerMatches,
+    lecture_quote: bestQuote || skParsed.lecture_quote,
+    summary: skParsed.attack_on_chosen || skParsed.rejected_options_steelman
+  };
+  const counterNorm = normalizeSolvedResult(counterRaw, question, `Skeptic (${skProvider})`, skProvider, skModel);
+  const counterSig = getCanonicalAnswerSignature(counterNorm, question);
+
+  if (!counterNorm || !counterSig || counterSig === candSig || isResultDisproven(counterNorm, question, excludedOptionTexts)) {
+    return attachProofMetadata({
+      ...candidate,
+      lectureQuote: bestQuote,
+      skepticStatus: 'confirmed',
+      skepticNotes: skParsed.attack_on_chosen || 'Skeptic counter-check converged on the same answer.',
+      engine: `${candidate.engine || 'Blind Jury'} + Skeptic✓ (${skProvider})`
+    }, question, lectureDigest, computedFacts);
+  }
+
+  // Supreme Court Tie-Break between Jury (cand) vs Skeptic (counterNorm)
+  if (Date.now() + 2500 < deadlineTs) {
+    const supremePrompt = `Academic Course: ${courseContext || 'University Academic Assessment'} (${question.marks || 1} Marks)
+${mathBlock}${lectureBlock}Question: ${question.questionText}
+Options:
+${optionsStr}
+
+CASE A (Original Jury — ${candidate.engine || 'Jury'}):
+Chosen: ${candText}
+Reasoning: ${candidate.reasoning || ''}
+
+CASE B (Adversarial Skeptic Challenge — ${skProvider}):
+Chosen: ${question.questionType === 'select' ? JSON.stringify(counterNorm.selectedMatches) : `(${String(counterNorm.selectedKey).toUpperCase()})`}
+Attack Proof: ${skParsed.attack_on_chosen || ''}
+Alternative Case: ${skParsed.rejected_options_steelman || ''}
+
+ROLE (Supreme Court Academic Tie-Breaker):
+Determine objectively whether Case A erred (as Case B claims) or whether Case B overthought/misread and Case A is right.
+Return strictly valid JSON validating the final winning answer (` + (question.questionType === 'text' ? '"winnerKey"' : question.questionType === 'select' ? '"selectedMatches"' : question.isMultipleChoice ? '"winnerKeys", "winnerKey"' : '"winnerKey"') + `, "decisive_reasoning", "lecture_quote", "confidence").`;
+
+    const supSys = 'You are the Final Supreme Academic Court adjudicating between a Blind Jury and a Hostile Skeptic Critic. Return strictly valid JSON.';
+    const supExcl = [
+      ...(candidate.provider && candidate.modelName ? [{ provider: candidate.provider, modelName: candidate.modelName }] : []),
+      ...(skProvider && skModel ? [{ provider: skProvider, modelName: skModel }] : [])
+    ];
+    const supHit = await runFirstAvailableProvider(slots, supSys, supremePrompt, diagnostics, supExcl, deadlineTs, question, excludedOptionTexts, { useWebGrounding });
+    if (supHit && supHit.normalized) {
+      const winner = supHit.normalized;
+      const winSig = getCanonicalAnswerSignature(winner, question);
+      const flipped = winSig !== candSig;
+      const supParsed = (supHit.raw && supHit.raw.parsed) || {};
+      return attachProofMetadata({
+        ...winner,
+        selectedKey: winner.selectedKey,
+        selectedKeys: winner.selectedKeys,
+        selectedMatches: winner.selectedMatches,
+        alternateKey: flipped ? candidate.selectedKey : counterNorm.selectedKey,
+        lectureQuote: winner.lectureQuote || bestQuote,
+        reasoning: supParsed.decisive_reasoning || winner.reasoning,
+        confidence: typeof supParsed.confidence === 'number' ? supParsed.confidence : 0.99,
+        councilOutcome: flipped ? 'skeptic-flipped' : 'skeptic-upheld',
+        juryQuality: 'arbitrated',
+        skepticStatus: flipped ? 'escalated-flipped' : 'escalated-kept',
+        skepticNotes: flipped
+          ? `Skeptic caught error in ${candText} -> Supreme Court upgraded to ${String(winner.selectedKey).toUpperCase()}: ${skParsed.attack_on_chosen || ''}`
+          : `Supreme Court upheld ${candText} over Skeptic challenge.`,
+        engine: flipped
+          ? `⚡ Skeptic Flip (${winner.provider})`
+          : `${candidate.engine || 'Jury'} + Supreme✓ (${winner.provider})`,
+        providerDiagnostics: diagnostics
+      }, question, lectureDigest, computedFacts);
+    }
+  }
+
+  return attachProofMetadata({
+    ...candidate,
+    alternateKey: counterNorm.selectedKey || candidate.alternateKey,
+    lectureQuote: bestQuote,
+    skepticStatus: 'challenged-unresolved',
+    skepticNotes: `Skeptic challenged ${candText} -> ${String(counterNorm.selectedKey).toUpperCase()} (${skParsed.attack_on_chosen || ''}); Supreme tie-breaker timed out.`
+  }, question, lectureDigest, computedFacts);
 }
 
 // 7B. StudyPilot v4.5 Forensic Delta Auditor & Contrarian Evidence Falsifier
@@ -1182,6 +1602,16 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
       return true;
     }
 
+    if (request.action === 'CHALLENGE_ANSWER_SKEPTIC') {
+      executeSkepticAudit(request.payload || {})
+        .then((result) => sendResponse({ success: !result.failed, result }))
+        .catch((err) => {
+          console.error('[StudyPilot Background] Skeptic challenge error:', err);
+          sendResponse({ success: false, error: err.message || 'Skeptic challenge failed' });
+        });
+      return true;
+    }
+
     if (request.action === 'SOLVE_QUESTION_SWARM') {
       const { question, courseContext, config } = request.payload || {};
       executeBackgroundAiSolve(question, courseContext, config)
@@ -1216,8 +1646,11 @@ if (typeof module !== 'undefined' && module.exports) {
     isMoodleUrl,
     getModelFamily,
     buildSubjectPrompt,
+    runSymbolicVerificationChecks,
+    verifyQuoteGrounded,
     executeBackgroundAiSolve,
     executeDeltaAuditChallenge,
+    executeSkepticAudit,
     GROQ_MODELS,
     CEREBRAS_MODELS,
     FRONTIER_GEMINI_MODELS,

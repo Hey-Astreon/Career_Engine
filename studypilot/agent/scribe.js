@@ -766,7 +766,7 @@
 
     let digest = '';
     for (const line of ordered) {
-      if ((digest.length + line.length + 3) > 3600) break;
+      if ((digest.length + line.length + 3) > 12000) break;
       digest += (digest ? '\n- ' : '- ') + line;
     }
 
