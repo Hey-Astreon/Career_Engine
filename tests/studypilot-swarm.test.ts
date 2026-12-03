@@ -3143,5 +3143,236 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(imgEl.parentNode.replaceChild).toHaveBeenCalled();
       expect(cell1.appendChild).toHaveBeenCalled();
     });
+
+    it("v4.5: accurately counts AMIGO Bootstrap attempt cards in Inspector & Scribe without nested-div duplication", () => {
+      const cardHeader1 = { tagName: "DIV", innerText: "Attempt 1", textContent: "Attempt 1", closest: () => null };
+      const cardHeader2 = { tagName: "DIV", innerText: "Attempt 2", textContent: "Attempt 2", closest: () => null };
+      const outerWrapper = {
+        tagName: "DIV",
+        innerText: "Attempt 1 Grade 28.00 out of 30.00 Attempt 2 Grade 29.00 out of 30.00",
+        textContent: "Attempt 1 Grade 28.00 out of 30.00 Attempt 2 Grade 29.00 out of 30.00",
+        closest: () => null,
+        querySelectorAll: (sel: string) => sel.includes(".card-header") ? [cardHeader1, cardHeader2] : []
+      };
+      const card1 = {
+        tagName: "DIV",
+        innerText: "Attempt 1 Status Finished Grade 28.00 out of 30.00 (93.33%)",
+        textContent: "Attempt 1 Status Finished Grade 28.00 out of 30.00 (93.33%)",
+        closest: () => null,
+        querySelectorAll: (sel: string) => sel.includes(".card-header") ? [cardHeader1] : []
+      };
+      const nestedInsideCard1 = {
+        tagName: "DIV",
+        innerText: "Attempt 1 Status Finished Grade 28.00 out of 30.00",
+        textContent: "Attempt 1 Status Finished Grade 28.00 out of 30.00",
+        closest: () => null,
+        querySelectorAll: (sel: string) => sel.includes(".card-header") ? [cardHeader1] : []
+      };
+
+      const amigoDoc = {
+        title: "2nd Module Assessment | AMIGO",
+        body: { innerText: "", textContent: "" },
+        querySelector: (sel: string) => sel.includes("h1") ? { innerText: "2nd Module Assessment" } : null,
+        querySelectorAll: (sel: string) => {
+          if (sel.includes(".generaltable tbody tr")) {
+            return [{ innerText: "Status Finished Grade 28.00 out of 30.00", textContent: "Status Finished Grade 28.00 out of 30.00" }];
+          }
+          if (sel.includes("#region-main h2") || sel.includes(".card-header")) {
+            return [cardHeader1];
+          }
+          if (sel.includes(".quizinfo") || sel.includes(".generaltable")) {
+            return [{ innerText: "Attempts allowed: 3 Grade to pass: 15.00 out of 30.00" }];
+          }
+          if (sel.includes(".card")) {
+            return [outerWrapper, card1, nestedInsideCard1];
+          }
+          return [];
+        }
+      };
+
+      const stakes = StudyPilotInspector.getAssessmentStakes(amigoDoc as any);
+      expect(stakes.isHighStakes).toBe(true);
+      expect(stakes.attemptsUsed).toBe(1);
+      expect(stakes.attemptsRemaining).toBe(2);
+
+      const history = StudyPilotScribe.extractQuizAttemptsHistory(amigoDoc as any);
+      expect(history.attempts.length).toBe(1);
+      expect(history.attempts[0].attemptNumber).toBe(1);
+      expect(history.attempts[0].score).toBe(28);
+      expect(history.attempts[0].total).toBe(30);
+      expect(history.isStagnant).toBe(false);
+    });
+
+    it("v4.5: buildForensicDeltaPlan locks marks > missingGap (4-mark Qs on 28/30, 2&4-mark on 29/30) across shuffled DOMs & ranks high-risk suspects", () => {
+      const questions = [
+        {
+          id: "q1",
+          questionNumber: "1",
+          marks: 1,
+          questionText: "Concept One",
+          questionSig: "concept one",
+          options: [{ key: "a", cleanText: "Opt A1" }, { key: "b", cleanText: "Opt B1" }]
+        },
+        {
+          id: "q2",
+          questionNumber: "2",
+          marks: 2,
+          questionText: "Two-Mark Concept",
+          questionSig: "two mark concept",
+          options: [{ key: "a", cleanText: "Wrong2" }, { key: "b", cleanText: "Right2" }]
+        },
+        {
+          id: "q3",
+          questionNumber: "3",
+          marks: 4,
+          questionText: "Four-Mark Deep Concept",
+          questionSig: "four mark deep concept",
+          options: [{ key: "a", cleanText: "ShuffledFirst" }, { key: "b", cleanText: "ProvenFourMarkText" }]
+        }
+      ];
+
+      // Attempt 1 stored Q3 originally at key 'a' before DOM option shuffle moved ProvenFourMarkText to 'b'
+      const past28: any[] = [{
+        score: 28,
+        total: 30,
+        selections: { "1": "a", "2": "a", "3": "a" },
+        selectionMeta: {
+          "1": { questionSig: "concept one", marks: 1, selectedKey: "a", selectedText: "Opt A1", juryQuality: "cross-family", ragChars: 500 },
+          "2": { questionSig: "two mark concept", marks: 2, selectedKey: "a", selectedText: "Wrong2", juryQuality: "same-family", ragChars: 0 },
+          "3": { questionSig: "four mark deep concept", marks: 4, selectedKey: "a", selectedText: "ProvenFourMarkText", juryQuality: "same-family", ragChars: 400 }
+        }
+      }];
+
+      // Current Attempt 2 DOM now gained 650 chars of RAG on Q2!
+      const plan28: any = (StudyPilotMastermind as any).buildForensicDeltaPlan(questions as any, past28, { "1": 500, "2": 650, "3": 400 });
+      expect(plan28.active).toBe(true);
+      expect(plan28.missingGap).toBe(2);
+      expect(plan28.immuneLocks["3"]).toBeTruthy();
+      // Shuffled option resolved by text back to 'b'!
+      expect(plan28.immuneLocks["3"].selectedKey).toBe("b");
+      expect(plan28.immuneLocks["1"]).toBeUndefined();
+      expect(plan28.immuneLocks["2"]).toBeUndefined();
+      // Q2 had same-family + gained new RAG + exact 2-mark weight => MUST rank higher risk than Q1!
+      expect(plan28.suspectRanking[0].qNum).toBe("2");
+      expect(plan28.suspectRanking[0].riskScore).toBeGreaterThan(plan28.suspectRanking[1].riskScore);
+
+      // Now test 29/30 (missingGap = 1): BOTH 2-mark and 4-mark questions MUST be mathematically locked!
+      const past29 = [{ ...past28[0], score: 29, total: 30 }];
+      const plan29: any = (StudyPilotMastermind as any).buildForensicDeltaPlan(questions as any, past29, {});
+      expect(plan29.missingGap).toBe(1);
+      expect(plan29.immuneLocks["2"]).toBeTruthy();
+      expect(plan29.immuneLocks["3"]).toBeTruthy();
+      expect(plan29.immuneLocks["1"]).toBeUndefined();
+    });
+
+    it("v4.5: prevents same-family false consensus branding, honors Retry-After on 429, and runs executeDeltaAuditChallenge cleanly", async () => {
+      const bg: any = await import("../studypilot/background.js");
+      const origFetch = globalThis.fetch;
+
+      // 1. When Groq hits 429 and NVIDIA succeeds, replacement juror MUST pick NVIDIA (cross-family) before gemini-lite!
+      globalThis.fetch = vi.fn(async (url: any) => {
+        const u = String(url);
+        if (u.includes("api.groq.com")) {
+          return { ok: false, status: 429, headers: { get: (h: string) => h === "retry-after" ? "2" : null } } as any;
+        }
+        if (u.includes("generativelanguage.googleapis.com")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ option_evaluations: { a: "F", b: "T" }, selectedKey: "b", confidence: 0.96, summary: "Gemini B" }) }] } }]
+            })
+          } as any;
+        }
+        if (u.includes("integrate.api.nvidia.com")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{ message: { content: JSON.stringify({ option_evaluations: { a: "F", b: "T" }, selectedKey: "b", confidence: 0.97, summary: "NVIDIA B" }) } }]
+            })
+          } as any;
+        }
+        return { ok: false, status: 500 } as any;
+      }) as any;
+
+      try {
+        const q = { id: "q_cf", questionNumber: 1, questionText: "Cross-family fallback test", options: [{ key: "a", cleanText: "A" }, { key: "b", cleanText: "B" }] };
+        const crossRes = await bg.executeBackgroundAiSolve(q, "Course X", { groqApiKey: "gsk_t", geminiApiKey: "gem_t", nvidiaApiKey: "nv_t" });
+        expect(crossRes.juryQuality).toBe("cross-family");
+        expect(crossRes.engine).toContain("Blind Jury");
+        expect(crossRes.engine).toContain("nvidia");
+
+        // 2. If NVIDIA & Groq are both down and only Gemini + Gemini-Lite answer, MUST honestly label same-family (never Blind Jury!)
+        globalThis.fetch = vi.fn(async (url: any) => {
+          const u = String(url);
+          if (u.includes("generativelanguage.googleapis.com")) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                candidates: [{ content: { parts: [{ text: JSON.stringify({ option_evaluations: { a: "T", b: "F" }, selectedKey: "a", confidence: 0.96, summary: "Gemini A" }) }] } }]
+              })
+            } as any;
+          }
+          return { ok: false, status: 500 } as any;
+        }) as any;
+        const sfRes = await bg.executeBackgroundAiSolve(q, "Course X", { groqApiKey: "", geminiApiKey: "gem_t", nvidiaApiKey: "" });
+        expect(sfRes.juryQuality).toBe("same-family");
+        expect(sfRes.engine).toContain("Same-Family Verify");
+
+        // 3. Test executeDeltaAuditChallenge both modes ('adjudicate-diff' -> keep_prior & 'contrarian-probe' -> upgrade)
+        const adjPayload = JSON.stringify({ evidence_comparison: "Attempt 1 matched course lecture.", flaw_found: "Case 2 ignored qualifier", action: "keep_prior", confidence: 0.97 });
+        globalThis.fetch = vi.fn(async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: adjPayload } }],
+            candidates: [{ content: { parts: [{ text: adjPayload }] } }]
+          })
+        })) as any;
+        const adjKeep = await bg.executeDeltaAuditChallenge({
+          mode: "adjudicate-diff",
+          question: q,
+          courseContext: "CSE433",
+          priorPick: { key: "a", text: "A" },
+          freshAudit: { selectedKey: "b", reasoning: "Fresh" },
+          missingGap: 2,
+          config: { geminiApiKey: "gem_t", groqApiKey: "", nvidiaApiKey: "" }
+        });
+        expect(adjKeep.action).toBe("keep_prior");
+
+        const probePayload = JSON.stringify({ lecture_grounding: "Lecture directly specifies B.", trap_check: "Negative qualifier violated", contradiction_proof: "A contradicts Section 3.1.4.", contradicted: true, confidence: 0.96, alternateKey: "b" });
+        globalThis.fetch = vi.fn(async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: probePayload } }],
+            candidates: [{ content: { parts: [{ text: probePayload }] } }]
+          })
+        })) as any;
+        const probeFlip = await bg.executeDeltaAuditChallenge({
+          mode: "contrarian-probe",
+          question: q,
+          courseContext: "CSE433",
+          lectureDigest: "Section 3.1.4 explicitly proves B.",
+          priorPick: { key: "a", text: "A" },
+          missingGap: 2,
+          config: { geminiApiKey: "gem_t", groqApiKey: "", nvidiaApiKey: "" }
+        });
+        expect(probeFlip.contradicted).toBe(true);
+        expect(probeFlip.selectedKey).toBe("b");
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+
+      const fs = await import("fs");
+      const contentSrc = fs.readFileSync("studypilot/content.js", "utf8");
+      const hudSrc = fs.readFileSync("studypilot/hud-ui.js", "utf8");
+      expect(contentSrc).toContain("harvestMissingModuleLectures");
+      expect(contentSrc).toContain("buildForensicDeltaPlan");
+      expect(contentSrc).toContain("auditDeltaCandidates");
+      expect(hudSrc).toContain("updateRagStatus");
+    });
   });
 });

@@ -255,17 +255,33 @@
       }
     }
 
-    // Check count of finished attempts in attempts table.
-    // A row must contain an actual "Attempt <n>" label; otherwise the table header
-    // ("Attempt / State / Marks / Grade / Review") is miscounted as a used attempt.
+    // Check count of finished attempts in BOTH Moodle table rows AND AMIGO Bootstrap attempt cards.
+    // A row/heading must reference an actual "Attempt <n>" label; table headers are ignored.
+    const seenAttemptNumbers = new Set();
     const attemptRows = doc.querySelectorAll('.generaltable tbody tr, .quizattemptsummary tbody tr');
     if (attemptRows && attemptRows.length > 0) {
-      const validRows = Array.from(attemptRows).filter(tr => {
-        const rowText = (tr.innerText || tr.textContent || '');
-        return /attempt\s*\d+/i.test(rowText);
+      Array.from(attemptRows).forEach(tr => {
+        const rowText = (tr.innerText || tr.textContent || '').trim();
+        const m = rowText.match(/\battempt\s*([0-9]+)\b/i);
+        if (m) seenAttemptNumbers.add(parseInt(m[1], 10));
       });
-      attemptsUsed = validRows.length;
     }
+
+    // AMIGO Bootstrap cards render `Attempt 1`, `Attempt 2` in card headers outside `<tr>`
+    const attemptCardHeadings = doc.querySelectorAll('#region-main h2, #region-main h3, #region-main h4, #region-main h5, #region-main strong, #region-main b, #region-main .card-title, #region-main .card-header, .box h3, .box h4, .generalbox h3, .generalbox h4, .card h3, .card h4, .card .card-header, .card strong, caption');
+    if (attemptCardHeadings && attemptCardHeadings.length > 0) {
+      Array.from(attemptCardHeadings).forEach(el => {
+        if (typeof el.closest === 'function' && el.closest('#nav-drawer, .drawer-content, .courseindex, #course-index, .breadcrumb, header, footer, .urlselect, #jump-to-activity, select, .activity-navigation')) {
+          return;
+        }
+        const txt = (el.innerText || el.textContent || '').trim();
+        if (txt.length <= 48) {
+          const m = txt.match(/^\s*attempt\s*([0-9]+)\b/i);
+          if (m) seenAttemptNumbers.add(parseInt(m[1], 10));
+        }
+      });
+    }
+    attemptsUsed = seenAttemptNumbers.size;
 
     // Check if Moodle explicitly declared attempts exhausted
     const mainBodyText = textNodes.map(n => (n.innerText || n.textContent || '')).join(' ').toLowerCase();

@@ -77,6 +77,46 @@
     return normalizeOptionText(question.questionText || '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
   }
 
+  function resolveMetaForQuestion(meta, q, qNum) {
+    if (!meta || typeof meta !== 'object') return null;
+    const qSig = buildQuestionSig(q);
+    const metaEntries = Object.values(meta).filter(Boolean);
+    if (qSig && metaEntries.length > 0) {
+      const sigMatch = metaEntries.find(m => m.questionSig && m.questionSig === qSig);
+      if (sigMatch) return sigMatch;
+    }
+    return meta[qNum] || (q && meta[q.id]) || null;
+  }
+
+  function resolveKeyFromMetaAndOptions(matchedMeta, q) {
+    if (!matchedMeta) return null;
+    if (q && q.questionType === 'select') {
+      return matchedMeta.selectedMatches ? 'select' : (matchedMeta.selectedKey || null);
+    }
+    if (q && q.questionType === 'text') {
+      return matchedMeta.selectedKey ? String(matchedMeta.selectedKey).trim() : null;
+    }
+    const qOpts = (q && Array.isArray(q.options)) ? q.options : [];
+    if (q && q.isMultipleChoice && matchedMeta.selectedText && qOpts.length > 0) {
+      const parts = String(matchedMeta.selectedText).split(/\s*\|\s*|\s*\+\s*/).map(normalizeOptionText).filter(Boolean);
+      const matchedKeys = parts
+        .map(p => qOpts.find(o => normalizeOptionText(o.cleanText) === p))
+        .filter(Boolean)
+        .map(o => String(o.key).toLowerCase().trim());
+      if (matchedKeys.length > 0) {
+        return Array.from(new Set(matchedKeys)).sort().join('+');
+      }
+    }
+    if (matchedMeta.selectedText && qOpts.length > 0) {
+      const targetNorm = normalizeOptionText(matchedMeta.selectedText);
+      const optMatch = qOpts.find(o => normalizeOptionText(o.cleanText) === targetNorm);
+      if (optMatch && optMatch.key) {
+        return String(optMatch.key).toLowerCase().trim();
+      }
+    }
+    return matchedMeta.selectedKey ? String(matchedMeta.selectedKey).toLowerCase().trim() : null;
+  }
+
   /**
    * Normalizes an attempt's selections into a standard map aligned to the CURRENT DOM's keys:
    * { "1": "c", "2": "a" }. Uses semantic option text + question signature first (immune to Moodle shuffling!),
@@ -88,38 +128,21 @@
 
     const selections = selectionsOrAttempt.selections || selectionsOrAttempt;
     const meta = selectionsOrAttempt.selectionMeta || null;
-    const metaEntries = meta ? Object.values(meta).filter(Boolean) : [];
 
     questions.forEach((q, idx) => {
       const qNum = String(q.questionNumber || idx + 1);
-      const qSig = buildQuestionSig(q);
-      const qOpts = Array.isArray(q.options) ? q.options : [];
-
-      // 1. Content-addressed resolution via selectionMeta (matched by questionSig first, else qNum/q.id)
-      let matchedMeta = null;
-      if (meta) {
-        if (qSig && metaEntries.length > 0) {
-          matchedMeta = metaEntries.find(m => m.questionSig && m.questionSig === qSig) || null;
-        }
-        if (!matchedMeta) {
-          matchedMeta = meta[qNum] || meta[q.id] || null;
-        }
-      }
-
-      if (matchedMeta && matchedMeta.selectedText && qOpts.length > 0) {
-        const targetNorm = normalizeOptionText(matchedMeta.selectedText);
-        const optMatch = qOpts.find(o => normalizeOptionText(o.cleanText) === targetNorm);
-        if (optMatch && optMatch.key) {
-          map[qNum] = String(optMatch.key).toLowerCase().trim();
-          return;
-        }
+      const matchedMeta = resolveMetaForQuestion(meta, q, qNum);
+      const resolvedKey = resolveKeyFromMetaAndOptions(matchedMeta, q);
+      if (resolvedKey) {
+        map[qNum] = resolvedKey;
+        return;
       }
 
       // 2. Fallback to stored raw key (legacy / mock fixtures)
       if (selections && typeof selections === 'object') {
         const val = selections[qNum] || selections[q.id] || selections[idx];
         if (val) {
-          map[qNum] = String(val).toLowerCase().trim();
+          map[qNum] = q && q.questionType === 'text' ? String(val).trim() : String(val).toLowerCase().trim();
         }
       }
     });
@@ -594,9 +617,140 @@
     };
   }
 
+  /**
+   * Builds a mathematical & telemetry-driven Forensic Delta Plan for non-100% graded retries
+   * (especially finite-attempt assessments with "Review not permitted"):
+   *  - Computes exact missing marks gap (Δ = total - bestScore).
+   *  - Mathematically locks any question whose marks > Δ (e.g. 4-mark Qs when Δ = 2).
+   *  - Ranks remaining non-immune questions (marks <= Δ) by telemetry risk & newly gained RAG.
+   */
+  function buildForensicDeltaPlan(questions, pastAttempts = [], currentRagLengths = {}) {
+    const emptyPlan = {
+      active: false,
+      missingGap: 0,
+      anchorAttempt: null,
+      immuneLocks: {},
+      priorByQNum: {},
+      suspectRanking: [],
+      triedVectorsSet: new Set()
+    };
+    if (!Array.isArray(questions) || questions.length === 0 || !Array.isArray(pastAttempts) || pastAttempts.length === 0) {
+      return emptyPlan;
+    }
+
+    const triedVectorsSet = new Set();
+    let bestAnchor = null;
+    pastAttempts.forEach((pa) => {
+      const selMap = normalizeSelections(pa, questions);
+      triedVectorsSet.add(questions.map((q, i) => selMap[String(q.questionNumber || i + 1)] || '').join(','));
+      if (typeof pa.score === 'number' && typeof pa.total === 'number' && pa.total > 0) {
+        if (!bestAnchor || pa.score > bestAnchor.score) {
+          bestAnchor = { raw: pa, selMap, score: pa.score, total: pa.total };
+        }
+      }
+    });
+
+    if (!bestAnchor) {
+      return emptyPlan;
+    }
+
+    const missingGap = Math.max(0, Number((bestAnchor.total - bestAnchor.score).toFixed(4)));
+    if (missingGap <= 0.01) {
+      return {
+        ...emptyPlan,
+        triedVectorsSet
+      };
+    }
+
+    const immuneLocks = {};
+    const priorByQNum = {};
+    const suspectRanking = [];
+    const meta = bestAnchor.raw.selectionMeta || null;
+
+    questions.forEach((q, idx) => {
+      const qNum = String(q.questionNumber || idx + 1);
+      const qMarks = Number(q.marks) || 1;
+      const priorMeta = resolveMetaForQuestion(meta, q, qNum);
+      const priorKey = bestAnchor.selMap[qNum] || null;
+      const priorText = (priorMeta && priorMeta.selectedText) ||
+        (priorKey && Array.isArray(q.options)
+          ? (q.options.find(o => o.key.toLowerCase() === priorKey)?.cleanText || '')
+          : '');
+      const currRagChars = Number(currentRagLengths[qNum] || 0);
+      const isImmune = Boolean(priorKey && qMarks > (missingGap + 0.01));
+
+      if (isImmune) {
+        let resolvedKeys;
+        let selectedKey = priorKey;
+        if (q.isMultipleChoice && String(priorKey).includes('+')) {
+          resolvedKeys = String(priorKey).split('+').map(k => k.trim()).filter(Boolean);
+          selectedKey = resolvedKeys[0] || priorKey;
+        }
+        immuneLocks[qNum] = {
+          verified: true,
+          selectedKey,
+          selectedKeys: resolvedKeys,
+          selectedMatches: (q.questionType === 'select' && priorMeta && priorMeta.selectedMatches) ? priorMeta.selectedMatches : undefined,
+          alternateKey: priorMeta && priorMeta.alternateKey ? priorMeta.alternateKey : null,
+          confidence: 0.995,
+          juryQuality: 'proven-immune',
+          councilOutcome: 'forensic-lock',
+          deltaTag: 'proven-immune',
+          reasoning: `[Forensic Weight Lock: Scored ${bestAnchor.score}/${bestAnchor.total} (missing Δ=${missingGap}). A ${qMarks}-mark question CANNOT be wrong on Δ=${missingGap} — proven 100% locked.]`,
+          engine: `Forensic Lock (${qMarks}-Mark Proven)`
+        };
+      }
+
+      let riskScore = 0;
+      if (!isImmune) {
+        const priorQuality = (priorMeta && priorMeta.juryQuality) || 'unknown';
+        const priorOutcome = (priorMeta && priorMeta.councilOutcome) || 'unknown';
+        const priorRag = (priorMeta && typeof priorMeta.ragChars === 'number') ? priorMeta.ragChars : null;
+
+        if (priorQuality === 'same-family' || priorQuality === 'single-frontier') riskScore += 40;
+        if (priorOutcome === 'split-keep-primary' || priorOutcome === 'arbiter') riskScore += 30;
+        if (priorRag === 0 && currRagChars > 0) riskScore += 35;
+        else if (priorRag === null && currRagChars > 0) riskScore += 20;
+        if (priorMeta && typeof priorMeta.confidence === 'number' && priorMeta.confidence < 0.96) riskScore += 20;
+        if (currRagChars === 0) riskScore += 15;
+        if (Math.abs(qMarks - missingGap) < 0.01) riskScore += 10;
+      }
+
+      const info = {
+        qNum,
+        marks: qMarks,
+        isImmune,
+        priorKey,
+        priorText,
+        priorMatches: priorMeta && priorMeta.selectedMatches ? priorMeta.selectedMatches : null,
+        priorReasoning: priorMeta && priorMeta.reasoning ? priorMeta.reasoning : '',
+        priorMeta,
+        currRagChars,
+        riskScore
+      };
+      priorByQNum[qNum] = info;
+      if (!isImmune && priorKey) {
+        suspectRanking.push(info);
+      }
+    });
+
+    suspectRanking.sort((a, b) => b.riskScore - a.riskScore);
+
+    return {
+      active: true,
+      missingGap,
+      anchorAttempt: { score: bestAnchor.score, total: bestAnchor.total },
+      immuneLocks,
+      priorByQNum,
+      suspectRanking,
+      triedVectorsSet
+    };
+  }
+
   return {
     deduceNextVector,
     extractConstraints,
+    buildForensicDeltaPlan,
     normalizeOptionText,
     buildQuestionSig,
     getPerfectSolution,

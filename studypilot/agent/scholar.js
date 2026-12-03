@@ -66,10 +66,10 @@
         const safetyTimer = setTimeout(() => {
           if (!isDone) {
             isDone = true;
-            console.warn('[Scholar] Background relay timed out after 32s.');
-            resolve(buildExplicitFailure('Background AI jury timed out after 32s.'));
+            console.warn('[Scholar] Background relay timed out after 42s.');
+            resolve(buildExplicitFailure('Background AI jury timed out after 42s.'));
           }
-        }, 32000);
+        }, 42000);
 
         try {
           chrome.runtime.sendMessage(
@@ -126,7 +126,43 @@
     return cloudResult;
   }
 
+  async function auditDeltaCandidates(payload = {}) {
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      return new Promise((resolve) => {
+        let isDone = false;
+        const timer = setTimeout(() => {
+          if (!isDone) {
+            isDone = true;
+            resolve({ action: 'keep_prior', contradicted: false, reason: 'Delta audit timed out.' });
+          }
+        }, 30000);
+        try {
+          chrome.runtime.sendMessage(
+            { action: 'AUDIT_DELTA_CANDIDATES', payload },
+            (response) => {
+              if (isDone) return;
+              isDone = true;
+              clearTimeout(timer);
+              if (response && response.success && response.result) {
+                resolve(response.result);
+              } else {
+                resolve({ action: 'keep_prior', contradicted: false, reason: (response && response.error) || 'Empty audit response.' });
+              }
+            }
+          );
+        } catch (err) {
+          if (isDone) return;
+          isDone = true;
+          clearTimeout(timer);
+          resolve({ action: 'keep_prior', contradicted: false, reason: err.message || 'Runtime sendMessage error.' });
+        }
+      });
+    }
+    return { action: 'keep_prior', contradicted: false, reason: 'Chrome runtime unavailable.' };
+  }
+
   return {
-    solveQuestion
+    solveQuestion,
+    auditDeltaCandidates
   };
 });

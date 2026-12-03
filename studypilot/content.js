@@ -51,7 +51,7 @@
     const upsert = (arr) => {
       const list = Array.isArray(arr) ? arr.filter(x => x && x.entryId !== entryId) : [];
       list.push(entry);
-      if (list.length > 40) list.splice(0, list.length - 40);
+      if (list.length > 80) list.splice(0, list.length - 80);
       return list;
     };
 
@@ -77,6 +77,175 @@
       }
     } catch (e) {}
     return false;
+  }
+
+  function resolveCurrentQuizSidebarIndex(items = [], currentUrl = '', doc = document) {
+    if (!Array.isArray(items) || items.length === 0) return -1;
+    const directIdx = items.findIndex(it => it && it.isCurrent);
+    if (directIdx >= 0) return directIdx;
+
+    let cmid = '';
+    try {
+      const u = new URL(currentUrl || 'https://amigo.amityonline.com');
+      cmid = u.searchParams.get('id') || u.searchParams.get('cmid') || '';
+    } catch (e) {}
+    if (!cmid && doc && typeof doc.querySelector === 'function') {
+      const cmidEl = doc.querySelector('input[name="cmid"]');
+      if (cmidEl && cmidEl.value) cmid = String(cmidEl.value).trim();
+    }
+    if (cmid) {
+      const idIdx = items.findIndex(it => it && it.href && new RegExp(`[?&](?:id|cmid)=${cmid}(?:&|$)`).test(it.href));
+      if (idIdx >= 0) return idIdx;
+    }
+    return -1;
+  }
+
+  function getModuleLectureTargets(curriculumPlanObj, currentUrl = '', Scribe = null, doc = document) {
+    const items = (curriculumPlanObj && Array.isArray(curriculumPlanObj.items)) ? curriculumPlanObj.items : [];
+    if (items.length === 0) return [];
+    const ASSESSMENT_BREAK_REGEX = /\b(?:\d+(?:st|nd|rd|th)?\s+)?module\s+assessment\b|\bgraded\s+assessment\b|\bend\s+term\s+assessment\b/i;
+
+    const anchorIdx = resolveCurrentQuizSidebarIndex(items, currentUrl, doc);
+    const lectureItems = [];
+    if (anchorIdx > 0) {
+      for (let i = anchorIdx - 1; i >= 0 && lectureItems.length < 24; i--) {
+        const it = items[i];
+        if (!it || !it.href) continue;
+        if (it.isQuiz && ASSESSMENT_BREAK_REGEX.test(it.title || '')) break;
+        if (it.isLecture || it.href.includes('/mod/page/') || it.href.includes('/mod/lesson/')) {
+          lectureItems.unshift(it);
+        }
+      }
+    } else {
+      for (let i = 0; i < items.length && lectureItems.length < 24; i++) {
+        const it = items[i];
+        if (it && it.href && (it.isLecture || it.href.includes('/mod/page/') || it.href.includes('/mod/lesson/'))) {
+          lectureItems.push(it);
+        }
+      }
+    }
+
+    const extractEntryId = (it) => {
+      const sec = (Scribe && typeof Scribe.extractSectionCode === 'function') ? Scribe.extractSectionCode(it.title || '') : '';
+      return sec || (it.title || '').toLowerCase().slice(0, 60);
+    };
+
+    const seen = new Set();
+    return lectureItems.filter(it => {
+      if (!/^https?:/i.test(it.href || '')) return false;
+      const eid = extractEntryId(it);
+      if (!eid || seen.has(eid)) return false;
+      seen.add(eid);
+      return true;
+    }).map(it => ({ ...it, entryId: extractEntryId(it) }));
+  }
+
+  let lectureHarvestInFlight = null;
+
+  async function harvestMissingModuleLectures(Scribe, courseCtx, curriculumPlanObj, currentUrl = '', options = {}) {
+    if (!Scribe || typeof Scribe.extractLectureDigest !== 'function' || typeof fetch !== 'function' || typeof DOMParser === 'undefined') {
+      return { totalTargets: 0, cachedCount: 0, newlySynced: 0, entries: await loadCourseKnowledgeEntries(Scribe, courseCtx) };
+    }
+
+    const targets = getModuleLectureTargets(curriculumPlanObj, currentUrl, Scribe, document);
+    const existing = await loadCourseKnowledgeEntries(Scribe, courseCtx);
+    const cachedIds = new Set(existing.map(e => e.entryId || e.sectionCode).filter(Boolean));
+    const missing = targets.filter(t => !cachedIds.has(t.entryId));
+
+    if (missing.length === 0 || (lectureHarvestInFlight && options.waitExisting !== true)) {
+      if (lectureHarvestInFlight && options.waitExisting === true) {
+        try { await lectureHarvestInFlight; } catch (e) {}
+        const updatedAfterWait = await loadCourseKnowledgeEntries(Scribe, courseCtx);
+        const nowIds = new Set(updatedAfterWait.map(e => e.entryId || e.sectionCode).filter(Boolean));
+        return { totalTargets: targets.length, cachedCount: targets.filter(t => nowIds.has(t.entryId)).length, newlySynced: 0, entries: updatedAfterWait };
+      }
+      return {
+        totalTargets: targets.length,
+        cachedCount: targets.length - missing.length,
+        newlySynced: 0,
+        entries: existing
+      };
+    }
+
+    const maxBudgetMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : 5500;
+    const deadlineTs = Date.now() + maxBudgetMs;
+
+    const runHarvest = async () => {
+      let synced = 0;
+      const parser = new DOMParser();
+      const currentOrigin = (typeof window !== 'undefined' && window.location) ? window.location.origin : '';
+      const batchSize = 3;
+
+      for (let i = 0; i < missing.length && Date.now() < deadlineTs; i += batchSize) {
+        const batch = missing.slice(i, i + batchSize);
+        await Promise.all(batch.map(async (item) => {
+          try {
+            const targetUrl = new URL(item.href, (typeof window !== 'undefined' && window.location) ? window.location.href : 'https://amigo.amityonline.com');
+            if (currentOrigin && targetUrl.origin !== currentOrigin) return;
+
+            const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => ctrl.abort(), Math.min(3000, Math.max(800, deadlineTs - Date.now()))) : null;
+            let html = '';
+            try {
+              const resp = await fetch(targetUrl.href, { credentials: 'include', signal: ctrl ? ctrl.signal : undefined });
+              if (resp && resp.ok) html = await resp.text();
+            } finally {
+              if (timer) clearTimeout(timer);
+            }
+            if (!html) return;
+
+            const parsedDoc = parser.parseFromString(html, 'text/html');
+            let digestRec = Scribe.extractLectureDigest(parsedDoc);
+
+            // If lecture hosts SLM inside a same-origin iframe, fetch and merge embedded frame text cleanly
+            if ((!digestRec || !digestRec.digest || digestRec.digest.length < 180) && typeof Scribe.extractSameOriginIframeUrls === 'function') {
+              const iframeUrls = Scribe.extractSameOriginIframeUrls(parsedDoc, targetUrl.href).slice(0, 2);
+              const extraDocs = [];
+              for (const fUrl of iframeUrls) {
+                if (Date.now() >= deadlineTs) break;
+                try {
+                  const fResp = await fetch(fUrl, { credentials: 'include' });
+                  if (fResp && fResp.ok) {
+                    const fHtml = await fResp.text();
+                    if (fHtml) extraDocs.push(parser.parseFromString(fHtml, 'text/html'));
+                  }
+                } catch (e) {}
+              }
+              if (extraDocs.length > 0) {
+                digestRec = Scribe.extractLectureDigest(parsedDoc, extraDocs) || digestRec;
+              }
+            }
+
+            if (digestRec && digestRec.digest) {
+              if (!digestRec.courseKey) digestRec.courseKey = Scribe.getCourseStorageKey(courseCtx);
+              if (!digestRec.sectionCode && item.entryId && /^\d+\.\d+/.test(item.entryId)) {
+                digestRec.sectionCode = item.entryId;
+              }
+              await saveLectureDigestToKB(digestRec);
+              synced++;
+            }
+          } catch (e) {}
+        }));
+      }
+      return synced;
+    };
+
+    lectureHarvestInFlight = runHarvest();
+    let newlySynced = 0;
+    try {
+      newlySynced = await lectureHarvestInFlight;
+    } finally {
+      lectureHarvestInFlight = null;
+    }
+
+    const finalEntries = await loadCourseKnowledgeEntries(Scribe, courseCtx);
+    const finalIds = new Set(finalEntries.map(e => e.entryId || e.sectionCode).filter(Boolean));
+    return {
+      totalTargets: targets.length,
+      cachedCount: targets.filter(t => finalIds.has(t.entryId)).length,
+      newlySynced,
+      entries: finalEntries
+    };
   }
 
   async function loadCourseKnowledgeEntries(Scribe, courseCtx) {
@@ -167,7 +336,7 @@
     const picked = [];
     let totalLen = 0;
     for (const item of scoredLines) {
-      if (picked.length >= 8 || totalLen + item.line.length + 40 > 1600) break;
+      if (picked.length >= 10 || totalLen + item.line.length + 40 > 2200) break;
       picked.push(`[${item.section}] ${item.line}`);
       totalLen += item.line.length + item.section.length + 5;
     }
@@ -377,6 +546,17 @@
         isStagnant: attemptsHistory.isStagnant || attemptsHistory.consecutiveStagnantCount >= 1 || Boolean(attemptsHistory.scoreRegressed) || (attemptsHistory.consecutiveZeroCount || 0) >= 1 || attemptsHistory.attempts.length >= 6,
         attemptsCount: attemptsHistory.attempts.length
       });
+    }
+
+    // Proactively index any unvisited lectures in this module while idle on quiz-view (before attempt starts!)
+    if (currentPageMode === 'quiz-view' && curriculumPlan && Array.isArray(curriculumPlan.items) && curriculumPlan.items.length > 0) {
+      harvestMissingModuleLectures(Scribe, courseContext, curriculumPlan, window.location.href, { timeoutMs: 8000 })
+        .then((ragStatus) => {
+          if (activeHud && ragStatus && ragStatus.totalTargets > 0 && typeof activeHud.updateRagStatus === 'function') {
+            activeHud.updateRagStatus({ cached: ragStatus.cachedCount, total: ragStatus.totalTargets, newlySynced: ragStatus.newlySynced });
+          }
+        })
+        .catch(() => {});
     }
 
     // Auto-advance checks if configured
@@ -753,14 +933,80 @@
     const lastAttemptSelections = pastAttempts.length > 0 ? pastAttempts[pastAttempts.length - 1].selections : null;
 
     try {
-      // Phase 0: Load All Cached Course Lecture Digests (Per-Question Multi-Chapter RAG) & Pre-Solve Constraints
-      const courseKnowledgeEntries = await loadCourseKnowledgeEntries(Scribe, courseContext);
+      // Phase 0: Pre-Solve Autonomous Module RAG Sync & Per-Question Knowledge Indexing
+      if (activeHud) {
+        activeHud.setState('solving', {
+          total: currentQuestions.length,
+          current: 0,
+          statusText: 'Syncing module lectures into StudyPilot Knowledge Vault...'
+        });
+      }
+      const syncStatus = await harvestMissingModuleLectures(Scribe, courseContext, curriculumPlan, window.location.href, { timeoutMs: 5000, waitExisting: true });
+      const courseKnowledgeEntries = (syncStatus && Array.isArray(syncStatus.entries) && syncStatus.entries.length > 0)
+        ? syncStatus.entries
+        : await loadCourseKnowledgeEntries(Scribe, courseContext);
+
+      const ragByQNum = {};
+      const ragLengths = {};
+      currentQuestions.forEach((q, idx) => {
+        const qNum = String(q.questionNumber || idx + 1);
+        const digest = retrieveLectureContextForQuestion(courseKnowledgeEntries, q, Scribe, courseContext, window.location.href);
+        ragByQNum[qNum] = digest;
+        ragLengths[qNum] = digest ? digest.length : 0;
+      });
+
       const constraints = (Mastermind && typeof Mastermind.extractConstraints === 'function' && !stakes.isHighStakes)
         ? Mastermind.extractConstraints(currentQuestions, pastAttempts, currentQuizId)
         : { hasVaultOrPerfect: false, confirmedKeys: {}, eliminatedTexts: {} };
 
-      // Phase 1: Parallel Blind Jury + Per-Question RAG + Devil's Advocate Arbitration
+      const forensicPlan = (stakes.isHighStakes && Mastermind && typeof Mastermind.buildForensicDeltaPlan === 'function' && pastAttempts.length > 0)
+        ? Mastermind.buildForensicDeltaPlan(currentQuestions, pastAttempts, ragLengths)
+        : { active: false, missingGap: 0, immuneLocks: {}, priorByQNum: {}, suspectRanking: [] };
+
+      const doesAuditMatchPrior = (q, aud, priorInfo) => {
+        if (!aud || !priorInfo || !priorInfo.priorKey) return false;
+        if (q.questionType === 'select') {
+          if (!priorInfo.priorMatches || !aud.selectedMatches) return false;
+          return (q.selectControls || []).every(sc => {
+            const pVal = String(priorInfo.priorMatches[String(sc.index)] || '').toLowerCase().trim();
+            const fVal = String(aud.selectedMatches[String(sc.index)] || '').toLowerCase().trim();
+            return Boolean(pVal && fVal && pVal === fVal);
+          });
+        }
+        if (q.questionType === 'text') {
+          return String(aud.selectedKey || '').toLowerCase().trim() === String(priorInfo.priorKey || '').toLowerCase().trim();
+        }
+        if (q.isMultipleChoice && Array.isArray(aud.selectedKeys) && aud.selectedKeys.length > 0) {
+          return aud.selectedKeys.map(k => String(k).toLowerCase().trim()).sort().join('+') === String(priorInfo.priorKey).toLowerCase().trim();
+        }
+        return String(aud.selectedKey || '').toLowerCase().trim() === String(priorInfo.priorKey).toLowerCase().trim();
+      };
+
+      const applyPriorPickAudit = (q, priorInfo, reasonNote) => {
+        let resolvedKeys;
+        let selectedKey = priorInfo.priorKey;
+        if (q.isMultipleChoice && String(priorInfo.priorKey).includes('+')) {
+          resolvedKeys = String(priorInfo.priorKey).split('+').map(k => k.trim()).filter(Boolean);
+          selectedKey = resolvedKeys[0] || priorInfo.priorKey;
+        }
+        return {
+          verified: true,
+          selectedKey,
+          selectedKeys: resolvedKeys,
+          selectedMatches: (q.questionType === 'select' && priorInfo.priorMatches) ? priorInfo.priorMatches : undefined,
+          alternateKey: priorInfo.priorMeta && priorInfo.priorMeta.alternateKey ? priorInfo.priorMeta.alternateKey : null,
+          confidence: 0.96,
+          juryQuality: (priorInfo.priorMeta && priorInfo.priorMeta.juryQuality) || 'cross-family',
+          councilOutcome: 'delta-kept-prior',
+          deltaTag: 'delta-kept-prior',
+          reasoning: reasonNote || priorInfo.priorReasoning || `[Forensic Adjudicator: Verified Attempt 1 (${String(priorInfo.priorKey).toUpperCase()})]`,
+          engine: `Forensic Confirmed`
+        };
+      };
+
+      // Phase 1: Parallel Blind Jury + Per-Question RAG + Forensic Diff Adjudication
       const candidateAudits = [];
+      let upgradedDeltaCount = 0;
 
       for (let i = 0; i < currentQuestions.length; i++) {
         const q = currentQuestions[i];
@@ -779,13 +1025,20 @@
           continue;
         }
 
+        if (forensicPlan.active && forensicPlan.immuneLocks && forensicPlan.immuneLocks[qNum]) {
+          candidateAudits.push(forensicPlan.immuneLocks[qNum]);
+          continue;
+        }
+
         if (i > 0) {
-          // Balanced inter-question pacing across 17-30 question assessments
-          const paceMs = stakes.isHighStakes ? Math.round(900 + Math.random() * 400) : Math.round(400 + Math.random() * 300);
+          // Adaptive High-Stakes RPM pacing keeps Groq + Gemini cross-family across 17-30 Q assessments
+          const paceMs = (stakes.isHighStakes && currentQuestions.length >= 10)
+            ? Math.round(1500 + Math.random() * 500)
+            : (stakes.isHighStakes ? Math.round(900 + Math.random() * 400) : Math.round(400 + Math.random() * 300));
           await new Promise(r => setTimeout(r, paceMs));
         }
 
-        const qLectureContext = retrieveLectureContextForQuestion(courseKnowledgeEntries, q, Scribe, courseContext, window.location.href);
+        const qLectureContext = ragByQNum[qNum] || '';
 
         if (activeHud) {
           activeHud.setState('solving', {
@@ -809,7 +1062,7 @@
           marks: q.marks || 1.0
         });
 
-        const audited = Auditor.auditAnswer(q, scholarAns, {
+        let audited = Auditor.auditAnswer(q, scholarAns, {
           questionNumber: q.questionNumber,
           previousSelection: prevChoice,
           isRetry: pastAttempts.length > 0
@@ -820,7 +1073,82 @@
           throw new Error(audited.error || audited.reasoning || `AI Council failed on Q${q.questionNumber}. Check API keys/network.`);
         }
 
+        // Forensic Diff Adjudication on sub-100% Attempt 2+ when Fresh Solve differs from Attempt 1
+        if (forensicPlan.active && forensicPlan.priorByQNum && forensicPlan.priorByQNum[qNum]) {
+          const priorInfo = forensicPlan.priorByQNum[qNum];
+          if (priorInfo.priorKey && !doesAuditMatchPrior(q, audited, priorInfo) && typeof Scholar.auditDeltaCandidates === 'function') {
+            const adj = await Scholar.auditDeltaCandidates({
+              mode: 'adjudicate-diff',
+              question: q,
+              courseContext,
+              lectureDigest: qLectureContext,
+              priorPick: {
+                key: priorInfo.priorKey,
+                text: priorInfo.priorText,
+                matches: priorInfo.priorMatches,
+                reasoning: priorInfo.priorReasoning
+              },
+              freshAudit: audited,
+              missingGap: forensicPlan.missingGap,
+              config
+            });
+            if (adj && adj.action === 'keep_prior') {
+              audited = applyPriorPickAudit(q, priorInfo, adj.reasoning);
+            } else {
+              upgradedDeltaCount++;
+              audited.deltaTag = 'delta-upgraded';
+              audited.engine = `⚡ Upgrade (${String(priorInfo.priorKey).toUpperCase()}→${String(audited.selectedKey || '').toUpperCase()}) • ${audited.engine}`;
+            }
+          } else if (priorInfo.priorKey) {
+            audited.deltaTag = 'delta-confirmed';
+          }
+        }
+
         candidateAudits.push(audited);
+      }
+
+      // Phase 1B: Zero-Diff Contrarian Falsifier Guard (Never blindly resubmit exact sub-100% Attempt 1 clone!)
+      if (forensicPlan.active && upgradedDeltaCount === 0 && Array.isArray(forensicPlan.suspectRanking) && forensicPlan.suspectRanking.length > 0 && typeof Scholar.auditDeltaCandidates === 'function') {
+        const topSuspects = forensicPlan.suspectRanking.slice(0, 5);
+        let recoveredMarksEstimate = 0;
+        for (const sus of topSuspects) {
+          if (recoveredMarksEstimate >= forensicPlan.missingGap) break;
+          const idx = currentQuestions.findIndex((q, qi) => String(q.questionNumber || qi + 1) === sus.qNum);
+          if (idx === -1) continue;
+          const q = currentQuestions[idx];
+          const qLectureContext = ragByQNum[sus.qNum] || '';
+          if (activeHud) {
+            activeHud.setState('solving', {
+              total: currentQuestions.length,
+              current: idx + 1,
+              questionNumber: q.questionNumber,
+              statusText: `🔍 Contrarian Stress-Audit Q${q.questionNumber} (isolating missing ${forensicPlan.missingGap} marks)...`
+            });
+          }
+          const probe = await Scholar.auditDeltaCandidates({
+            mode: 'contrarian-probe',
+            question: q,
+            courseContext,
+            lectureDigest: qLectureContext,
+            priorPick: {
+              key: sus.priorKey,
+              text: sus.priorText,
+              matches: sus.priorMatches,
+              reasoning: sus.priorReasoning
+            },
+            missingGap: forensicPlan.missingGap,
+            config
+          });
+          if (probe && probe.contradicted && probe.selectedKey) {
+            const altAudit = Auditor.auditAnswer(q, probe, { questionNumber: q.questionNumber, isRetry: true });
+            if (altAudit && !altAudit.failed && !doesAuditMatchPrior(q, altAudit, sus)) {
+              altAudit.deltaTag = 'contrarian-upgrade';
+              altAudit.engine = `⚡ Contrarian Flip (${String(sus.priorKey).toUpperCase()}→${String(altAudit.selectedKey || '').toUpperCase()})`;
+              candidateAudits[idx] = altAudit;
+              recoveredMarksEstimate += (sus.marks || 1);
+            }
+          }
+        }
       }
 
       // Phase 2: Autonomous Mastermind CSP Permutation Engine (Practice Quizzes)
@@ -913,9 +1241,17 @@
 
         currentSelectionMeta[key] = {
           questionSig: (Mastermind && typeof Mastermind.buildQuestionSig === 'function') ? Mastermind.buildQuestionSig(q) : (q.questionSig || ''),
+          marks: Number(q.marks) || 1,
           selectedKey: chosenKey || null,
           selectedKeys: multiKeys || undefined,
-          selectedText
+          selectedMatches: (q.questionType === 'select' && aud.selectedMatches) ? aud.selectedMatches : undefined,
+          selectedText,
+          juryQuality: aud.juryQuality || undefined,
+          councilOutcome: aud.councilOutcome || undefined,
+          confidence: typeof aud.confidence === 'number' ? aud.confidence : undefined,
+          ragChars: Number(ragLengths[String(q.questionNumber || idx + 1)] || 0),
+          reasoning: aud.reasoning ? String(aud.reasoning).slice(0, 320) : undefined,
+          alternateKey: aud.alternateKey || undefined
         };
       });
       saveQuizSelections(currentQuizId, currentSelections, currentSelectionMeta, pastAttempts.length + 1);

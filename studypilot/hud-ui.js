@@ -393,6 +393,14 @@
       this.data.stakes = scanData.stakes || null;
       this.data.isStagnant = Boolean(scanData.isStagnant);
       this.data.attemptsCount = scanData.attemptsCount || 0;
+      if (scanData.ragStatus !== undefined) {
+        this.data.ragStatus = scanData.ragStatus;
+      }
+      this.render();
+    }
+
+    updateRagStatus(ragStatus) {
+      this.data.ragStatus = ragStatus || null;
       this.render();
     }
 
@@ -594,6 +602,11 @@
           ${this.data.stakes && this.data.stakes.isHighStakes && Number.isFinite(this.data.stakes.attemptsAllowed) ? `
             <div style="font-size: 10px; font-weight: 600; color: #b45309; background: #fef3c7; border: 1px solid #fde68a; border-radius: 6px; padding: 3px 6px; margin-top: 4px; display: flex; align-items: center; gap: 4px;">
               <span>🛡️ Finite Attempts: ${this.data.stakes.attemptsUsed}/${this.data.stakes.attemptsAllowed} Used (${this.data.stakes.attemptsRemaining} Left)</span>
+            </div>
+          ` : ''}
+          ${this.data.ragStatus && this.data.ragStatus.total > 0 ? `
+            <div style="font-size: 10px; font-weight: 600; color: ${this.data.ragStatus.cached >= this.data.ragStatus.total ? '#065f46' : '#1d4ed8'}; background: ${this.data.ragStatus.cached >= this.data.ragStatus.total ? '#ecfdf5' : '#eff6ff'}; border: 1px solid ${this.data.ragStatus.cached >= this.data.ragStatus.total ? '#a7f3d0' : '#bfdbfe'}; border-radius: 6px; padding: 3px 6px; margin-top: 4px;">
+              <span>📚 Module RAG: ${this.data.ragStatus.cached}/${this.data.ragStatus.total} Chapters Ready${this.data.ragStatus.newlySynced > 0 ? ` (+${this.data.ragStatus.newlySynced} Auto-Synced)` : ''}</span>
             </div>
           ` : ''}
           ${this.data.nextActivityTitle ? `

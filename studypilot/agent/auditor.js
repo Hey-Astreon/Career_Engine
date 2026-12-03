@@ -43,6 +43,7 @@
         reasoning: candidateAnswer.reasoning || '',
         engine: candidateAnswer.engine || 'Blind Jury',
         councilOutcome: candidateAnswer.councilOutcome || undefined,
+        juryQuality: candidateAnswer.juryQuality || undefined,
         auditNotes: ansText ? 'Verified non-empty text answer.' : 'Empty text answer rejected.'
       };
     }
@@ -63,6 +64,7 @@
         reasoning: candidateAnswer.reasoning || '',
         engine: candidateAnswer.engine || 'Blind Jury',
         councilOutcome: candidateAnswer.councilOutcome || undefined,
+        juryQuality: candidateAnswer.juryQuality || undefined,
         auditNotes: hasMatches ? 'Verified dropdown matching answers.' : 'Missing dropdown matching selections.'
       };
     }
@@ -120,6 +122,7 @@
         reasoning: candidateAnswer.reasoning || '',
         auditNotes: candidateAnswer.auditorCritique ? `Verified multi-select [Jury: ${candidateAnswer.auditorCritique}]` : 'Verified multi-select choices.',
         councilOutcome: candidateAnswer.councilOutcome || undefined,
+        juryQuality: candidateAnswer.juryQuality || undefined,
         provider: candidateAnswer.provider || undefined,
         engine: candidateAnswer.engine || 'Blind Jury'
       };
@@ -185,6 +188,7 @@
       reasoning: candidateAnswer.reasoning || '',
       auditNotes: candidateAnswer.auditorCritique ? `${auditNotes} [Jury: ${candidateAnswer.auditorCritique}]` : auditNotes,
       councilOutcome: candidateAnswer.councilOutcome || undefined,
+      juryQuality: candidateAnswer.juryQuality || undefined,
       provider: candidateAnswer.provider || undefined,
       engine: candidateAnswer.engine || 'Blind Jury'
     };

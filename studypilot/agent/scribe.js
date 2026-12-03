@@ -528,6 +528,7 @@
   function extractQuizAttemptsHistory(doc = document) {
     const rows = Array.from(doc.querySelectorAll('.generaltable tbody tr, .quizattemptsummary tbody tr, table tr'));
     const attempts = [];
+    const seenAttemptNumbers = new Set();
 
     rows.forEach((tr) => {
       const text = (tr.innerText || tr.textContent || '').trim();
@@ -540,7 +541,8 @@
       const attemptMatch = text.match(/attempt\s*([0-9]+)/i);
       const attemptNum = attemptMatch ? parseInt(attemptMatch[1], 10) : attempts.length + 1;
 
-      if (marksMatch || gradeMatch) {
+      if ((marksMatch || gradeMatch) && !seenAttemptNumbers.has(attemptNum)) {
+        seenAttemptNumbers.add(attemptNum);
         const score = marksMatch ? parseFloat(marksMatch[1]) : (gradeMatch ? parseFloat(gradeMatch[1]) : 0);
         const total = marksMatch ? parseFloat(marksMatch[2]) : (gradeMatch ? parseFloat(gradeMatch[2]) : 0);
         attempts.push({
@@ -553,25 +555,41 @@
       }
     });
 
-    // Fallback: Card or Div layout in Moodle Boost
+    // Fallback: Card or Div layout in Moodle Boost (AMIGO wraps each Attempt inside a card header + nested table)
     if (attempts.length === 0) {
-      const candidateDivs = Array.from(doc.querySelectorAll('div, td, table, section')).filter(el => {
-        const h = el.querySelector('h3, h4, th, strong');
-        return h && /attempt\s*\d+/i.test(h.innerText || '');
+      const candidateDivs = Array.from(doc.querySelectorAll('.card, section, div, td, table')).filter(el => {
+        if (typeof el.closest === 'function' && el.closest('#nav-drawer, .drawer-content, .courseindex, #course-index')) {
+          return false;
+        }
+        const headers = Array.from(el.querySelectorAll('h2, h3, h4, h5, th, strong, b, .card-title, .card-header, caption'));
+        const matchingAttemptNums = new Set();
+        headers.forEach(h => {
+          const hTxt = (h.innerText || h.textContent || '').trim();
+          const m = hTxt.length <= 48 ? hTxt.match(/^\s*attempt\s*([0-9]+)\b/i) : null;
+          if (m) matchingAttemptNums.add(parseInt(m[1], 10));
+        });
+        // Reject broad wrapper ancestors containing multiple attempt cards; accept card matching exactly 1 attempt
+        return matchingAttemptNums.size === 1;
       });
 
       candidateDivs.forEach((div) => {
         const txt = div.innerText || div.textContent || '';
         const attemptMatch = txt.match(/attempt\s*([0-9]+)/i);
+        const attemptNum = attemptMatch ? parseInt(attemptMatch[1], 10) : attempts.length + 1;
+        if (seenAttemptNumbers.has(attemptNum)) return;
+
         const marksMatch = txt.match(/marks?[^:\d]*\s*([0-9\.]+)\s*\/\s*([0-9\.]+)/i);
         const gradeMatch = txt.match(/grade[^:\d]*\s*([0-9\.]+)\s*(?:out of|\/)\s*([0-9\.]+)/i);
         if (marksMatch || gradeMatch) {
+          seenAttemptNumbers.add(attemptNum);
+          const score = marksMatch ? parseFloat(marksMatch[1]) : parseFloat(gradeMatch[1]);
+          const total = marksMatch ? parseFloat(marksMatch[2]) : parseFloat(gradeMatch[2]);
           attempts.push({
-            attemptNumber: attemptMatch ? parseInt(attemptMatch[1], 10) : attempts.length + 1,
-            score: marksMatch ? parseFloat(marksMatch[1]) : parseFloat(gradeMatch[1]),
-            total: marksMatch ? parseFloat(marksMatch[2]) : parseFloat(gradeMatch[2]),
-            percentage: marksMatch ? (parseFloat(marksMatch[1]) / parseFloat(marksMatch[2])) * 100 : 0,
-            gradeText: gradeMatch ? `${gradeMatch[1]}/${gradeMatch[2]}` : ''
+            attemptNumber: attemptNum,
+            score,
+            total,
+            percentage: total > 0 ? (score / total) * 100 : 0,
+            gradeText: gradeMatch ? `${gradeMatch[1]}/${gradeMatch[2]}` : `${score}/${total}`
           });
         }
       });
@@ -650,7 +668,35 @@
     return `sp_course_kb_${base || 'default'}`;
   }
 
-  function extractLectureDigest(doc = document) {
+  function extractSameOriginIframeUrls(doc = document, baseUrl = (typeof window !== 'undefined' ? window.location.href : '')) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+    const mainRoot = doc.querySelector('#region-main [role="main"], #region-main .generalbox, #region-main .no-overflow, #region-main') || doc.body;
+    if (!mainRoot || typeof mainRoot.querySelectorAll !== 'function') return [];
+
+    const urls = [];
+    const seen = new Set();
+    let baseOrigin = '';
+    try {
+      baseOrigin = baseUrl ? new URL(baseUrl).origin : '';
+    } catch (e) {}
+
+    Array.from(mainRoot.querySelectorAll('iframe[src]')).forEach((fr) => {
+      const src = (fr.getAttribute('src') || '').trim();
+      if (!src || src.startsWith('javascript:') || src.startsWith('about:')) return;
+      try {
+        const resolved = new URL(src, baseUrl || 'https://amigo.amityonline.com');
+        if (baseOrigin && resolved.origin !== baseOrigin) return;
+        const href = resolved.href;
+        if (!seen.has(href)) {
+          seen.add(href);
+          urls.push(href);
+        }
+      } catch (e) {}
+    });
+    return urls;
+  }
+
+  function extractLectureDigest(doc = document, extraDocs = []) {
     if (!doc || typeof doc.querySelector !== 'function') return null;
 
     const courseContext = extractCourseContext(doc);
@@ -665,7 +711,7 @@
 
     const noiseSelector = '#nav-drawer, .drawer-content, .courseindex, #course-index, .activity-navigation, .completion-info, footer, header, nav, script, style';
     const blocks = Array.from(mainRoot.querySelectorAll('h1, h2, h3, h4, p, li, dt, dd, td, th, pre, blockquote'));
-    // Also harvest same-origin embedded SLM iframes (common in AMIGO e-learning modules)
+    // Also harvest same-origin embedded SLM iframes (both live frames & explicitly supplied fetched iframe Docs)
     try {
       const iframes = Array.from(mainRoot.querySelectorAll('iframe'));
       for (const fr of iframes) {
@@ -675,6 +721,14 @@
             blocks.push(...Array.from(iDoc.body.querySelectorAll('h1, h2, h3, h4, p, li, dt, dd, td, th, pre, blockquote')));
           }
         } catch (crossOriginErr) {}
+      }
+      if (Array.isArray(extraDocs)) {
+        for (const eDoc of extraDocs) {
+          const eRoot = eDoc && (eDoc.body || eDoc);
+          if (eRoot && typeof eRoot.querySelectorAll === 'function') {
+            blocks.push(...Array.from(eRoot.querySelectorAll('h1, h2, h3, h4, p, li, dt, dd, td, th, pre, blockquote')));
+          }
+        }
       }
     } catch (e) {}
     const seen = new Set();
@@ -702,7 +756,7 @@
 
     let digest = '';
     for (const line of ordered) {
-      if ((digest.length + line.length + 3) > 2400) break;
+      if ((digest.length + line.length + 3) > 3600) break;
       digest += (digest ? '\n- ' : '- ') + line;
     }
 
@@ -728,6 +782,7 @@
     extractQuizAttemptsHistory,
     extractSectionCode,
     getCourseStorageKey,
+    extractSameOriginIframeUrls,
     extractLectureDigest
   };
 });

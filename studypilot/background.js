@@ -185,7 +185,41 @@ if (typeof chrome !== 'undefined' && chrome.commands && chrome.commands.onComman
   });
 }
 
-// 3. Model Cooldown Registry
+// 3. Model Cooldown Registry & Cross-Family Routing
+function getModelFamily(provider) {
+  if (provider === 'gemini' || provider === 'gemini-lite') return 'gemini';
+  return String(provider || 'unknown');
+}
+
+function getSoonestCooldownMs(slot) {
+  if (!slot || !Array.isArray(slot.models) || slot.models.length === 0) return Infinity;
+  let soonest = Infinity;
+  const now = Date.now();
+  for (const modelName of slot.models) {
+    const until = modelCooldowns.get(`${slot.provider}:${modelName}`);
+    if (!until || now >= until) return 0;
+    soonest = Math.min(soonest, until - now);
+  }
+  return soonest;
+}
+
+function parseRetryAfterMs(res) {
+  try {
+    if (!res || !res.headers || typeof res.headers.get !== 'function') return null;
+    const raw = res.headers.get('retry-after');
+    if (!raw) return null;
+    const trimmed = String(raw).trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      return Math.round(parseFloat(trimmed) * 1000);
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (Number.isFinite(parsedDate)) {
+      return Math.max(1000, parsedDate - Date.now());
+    }
+  } catch (e) {}
+  return null;
+}
+
 function isModelOnCooldown(provider, modelName) {
   const key = `${provider}:${modelName}`;
   const until = modelCooldowns.get(key);
@@ -197,9 +231,18 @@ function isModelOnCooldown(provider, modelName) {
   return true;
 }
 
-function markModelCooldown(provider, modelName, status) {
-  // Permanent endpoint/auth errors (401/404): 5m; rate-limit/503: 45s; transient 400: 10s.
-  const ttlMs = (status === 401 || status === 404) ? 300000 : ((status === 429 || status === 503) ? 45000 : 10000);
+function markModelCooldown(provider, modelName, status, retryAfterMs = null) {
+  // Permanent endpoint/auth errors (401/404): 5m; rate-limit 429: honor Retry-After (1.5s-20s) or 15s burst cooldown; 503: 30s; transient 400: 10s.
+  let ttlMs = 10000;
+  if (status === 401 || status === 404) {
+    ttlMs = 300000;
+  } else if (status === 429) {
+    ttlMs = (typeof retryAfterMs === 'number' && retryAfterMs > 0)
+      ? Math.min(20000, Math.max(1500, retryAfterMs))
+      : 15000;
+  } else if (status === 503) {
+    ttlMs = 30000;
+  }
   modelCooldowns.set(`${provider}:${modelName}`, Date.now() + ttlMs);
 }
 
@@ -558,14 +601,15 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
     } else {
       diagnostics.push(`${provider}/${modelName}:${res.status}`);
       if (res.status === 401 || res.status === 404 || res.status === 429 || res.status === 503 || res.status === 400) {
-        markModelCooldown(provider, modelName, res.status);
+        const retryAfterMs = res.status === 429 ? parseRetryAfterMs(res) : null;
+        markModelCooldown(provider, modelName, res.status, retryAfterMs);
       }
       console.warn(`[StudyPilot Background] ${provider} (${modelName}) returned status: ${res.status}`);
     }
   } catch (err) {
     diagnostics.push(`${provider}/${modelName}:err(${err.message || 'timeout'})`);
     if (err && (err.name === 'AbortError' || /abort|timeout/i.test(err.message || ''))) {
-      modelCooldowns.set(`${provider}:${modelName}`, Date.now() + 120000);
+      modelCooldowns.set(`${provider}:${modelName}`, Date.now() + 45000);
     }
     console.warn(`[StudyPilot Background] ${provider} (${modelName}) error: ${err.message}`);
   }
@@ -575,10 +619,10 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
 function getProviderSlots(userConfig = {}) {
   return [
     { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 11000 },
-    { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 10000 },
-    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 7000 },
-    { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: (Date.now() > cerebrasQuotaExhaustedUntil) ? (userConfig.cerebrasApiKey || '') : '', timeoutMs: 7000 },
-    { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB), timeoutMs: 7000 }
+    { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 11000 },
+    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 11500 },
+    { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: (Date.now() > cerebrasQuotaExhaustedUntil) ? (userConfig.cerebrasApiKey || '') : '', timeoutMs: 8000 },
+    { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB), timeoutMs: 8000 }
   ].filter(slot => Boolean(slot.apiKey));
 }
 
@@ -687,7 +731,7 @@ Summary: ${juror.reasoning || ''}`;
 }
 
 async function executeBackgroundAiSolve(question, courseContext, userConfig = {}) {
-  const deadlineTs = Date.now() + 30000;
+  const deadlineTs = Date.now() + 38000;
   const options = Array.isArray(question && question.options) ? question.options : [];
   const excludedTexts = Array.isArray(userConfig.excludedOptionTexts) ? userConfig.excludedOptionTexts : [];
 
@@ -712,6 +756,14 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
   const slotA = slots[0] || null;
   const slotB = slots[1] || null;
 
+  // On High-Stakes / multi-mark questions, if primary slotA (e.g. Groq) is only in a brief <=4.5s cooldown, wait briefly so cross-family diversity holds!
+  if (userConfig && userConfig.isHighStakes && slotA) {
+    const soonestWait = getSoonestCooldownMs(slotA);
+    if (soonestWait > 0 && soonestWait <= 4500 && Date.now() + soonestWait + 12000 < deadlineTs) {
+      await new Promise(r => setTimeout(r, soonestWait + 120));
+    }
+  }
+
   const [resA, resB] = await Promise.all([
     solveViaSlot(slotA, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs),
     solveViaSlot(slotB, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs)
@@ -720,21 +772,29 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
   let jurorA = resA;
   let jurorB = resB;
 
-  // If primary Family B failed while Family A succeeded, try Family C/D blindly so two independent models still cross-check
+  const findReplacementJuror = async (existingJuror) => {
+    const existingFamily = getModelFamily(existingJuror.provider);
+    // Pass 1: strictly prefer a DIFFERENT provider family (e.g. NVIDIA / Cerebras / Groq over same-family Gemini-Lite)
+    for (let sIdx = 2; sIdx < slots.length; sIdx++) {
+      const candidateSlot = slots[sIdx];
+      if (!candidateSlot || getModelFamily(candidateSlot.provider) === existingFamily) continue;
+      const hit = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, 2);
+      if (hit) return hit;
+    }
+    // Pass 2: if every cross-family slot failed/timed out, allow distinct model tier (e.g. gemini-lite)
+    for (let sIdx = 2; sIdx < slots.length; sIdx++) {
+      const candidateSlot = slots[sIdx];
+      if (!candidateSlot || candidateSlot.provider === existingJuror.provider) continue;
+      const hit = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, 2);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
   if (jurorA && !jurorB && Date.now() + 2500 < deadlineTs) {
-    for (let sIdx = 2; sIdx < slots.length; sIdx++) {
-      const candidateSlot = slots[sIdx];
-      if (!candidateSlot || candidateSlot.provider === jurorA.provider) continue;
-      jurorB = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, 2);
-      if (jurorB) break;
-    }
+    jurorB = await findReplacementJuror(jurorA);
   } else if (!jurorA && jurorB && Date.now() + 2500 < deadlineTs) {
-    for (let sIdx = 2; sIdx < slots.length; sIdx++) {
-      const candidateSlot = slots[sIdx];
-      if (!candidateSlot || candidateSlot.provider === jurorB.provider) continue;
-      jurorA = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, 2);
-      if (jurorA) break;
-    }
+    jurorA = await findReplacementJuror(jurorB);
   }
 
   // Strictly handle constrained retry if ALL returned picks were empirically disproven on retries
@@ -766,11 +826,13 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
   // Only one provider family responded
   if (jurorA && !jurorB) {
     jurorA.councilOutcome = 'single-frontier';
+    jurorA.juryQuality = 'single-frontier';
     jurorA.providerDiagnostics = diagnostics;
     return jurorA;
   }
   if (!jurorA && jurorB) {
     jurorB.councilOutcome = 'single-frontier';
+    jurorB.juryQuality = 'single-frontier';
     jurorB.providerDiagnostics = diagnostics;
     return jurorB;
   }
@@ -778,12 +840,20 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
   // Both Juror A & Juror B solved completely blindly from scratch -> Compare canonical signatures!
   const sigA = getCanonicalAnswerSignature(jurorA, question);
   const sigB = getCanonicalAnswerSignature(jurorB, question);
+  const crossFamily = getModelFamily(jurorA.provider) !== getModelFamily(jurorB.provider);
 
   if (sigA && sigA === sigB) {
-    jurorA.confidence = Math.max(jurorA.confidence || 0.95, 0.99);
+    jurorA.confidence = crossFamily
+      ? Math.max(jurorA.confidence || 0.95, 0.99)
+      : Math.min(Math.max(jurorA.confidence || 0.9, 0.92), 0.94);
     jurorA.councilOutcome = 'consensus';
-    jurorA.auditorCritique = jurorB.reasoning || 'Independent blind consensus reached across distinct AI families.';
-    jurorA.engine = `Blind Jury (${jurorA.provider} + ${jurorB.provider})`;
+    jurorA.juryQuality = crossFamily ? 'cross-family' : 'same-family';
+    jurorA.auditorCritique = jurorB.reasoning || (crossFamily
+      ? 'Independent blind consensus reached across distinct AI families.'
+      : 'Same-family verification consensus (fallback tier).');
+    jurorA.engine = crossFamily
+      ? `Blind Jury (${jurorA.provider} + ${jurorB.provider})`
+      : `Same-Family Verify (${jurorA.provider} + ${jurorB.provider})`;
     jurorA.providerDiagnostics = diagnostics;
     return jurorA;
   }
@@ -872,6 +942,7 @@ ${arbiterSchema}`;
       winner.reasoning = arbiterParsed.decisive_reasoning || winner.reasoning;
       winner.confidence = typeof arbiterParsed.confidence === 'number' ? arbiterParsed.confidence : 0.99;
       winner.councilOutcome = 'arbiter';
+      winner.juryQuality = 'arbitrated';
       winner.auditorCritique = arbiterParsed.flaw_in_case_a || arbiterParsed.flaw_in_case_b || `Resolved split (${sigA} vs ${sigB}).`;
       winner.engine = `Adversarial Arbiter (${winner.provider})`;
       winner.providerDiagnostics = diagnostics;
@@ -884,12 +955,188 @@ ${arbiterSchema}`;
   const runnerUp = preferred === jurorA ? jurorB : jurorA;
   preferred.alternateKey = runnerUp.selectedKey || preferred.alternateKey;
   preferred.councilOutcome = 'split-keep-primary';
+  preferred.juryQuality = 'single-frontier';
   preferred.auditorCritique = `Split between ${jurorA.provider} (${sigA}) and ${jurorB.provider} (${sigB}); Arbiter unavailable.`;
   preferred.providerDiagnostics = diagnostics;
   return preferred;
 }
 
-// 8. Message Listener for Shadow CSS & AI Council Execution
+// 7B. StudyPilot v4.5 Forensic Delta Auditor & Contrarian Evidence Falsifier
+async function executeDeltaAuditChallenge(payload = {}) {
+  const {
+    mode = 'adjudicate-diff',
+    question,
+    courseContext,
+    lectureDigest = '',
+    priorPick = {},
+    freshAudit = {},
+    missingGap = 0,
+    config = {}
+  } = payload;
+
+  if (!question) {
+    return { action: 'keep_prior', contradicted: false, reason: 'Missing question payload.' };
+  }
+
+  const deadlineTs = Date.now() + 26000;
+  const diagnostics = [];
+  const slots = getProviderSlots(config);
+  const options = Array.isArray(question.options) ? question.options : [];
+  const optionsStr = options.length > 0
+    ? options.map(o => `(${o.key}) ${o.cleanText}`).join('\n')
+    : (Array.isArray(question.selectControls)
+      ? question.selectControls.map(sc => `Row ${sc.index} ("${sc.prompt}"): [${sc.choices.map(c => c.text).join(', ')}]`).join('\n')
+      : '(Short-answer prompt)');
+  const lectureBlock = lectureDigest
+    ? `\n=== RETRIEVED COURSE LECTURE / SLM REFERENCE EXCERPT ===\n${lectureDigest}\n`
+    : '';
+  const priorLabel = question.questionType === 'select'
+    ? JSON.stringify(priorPick.matches || priorPick.key || '')
+    : (priorPick.key ? `(${String(priorPick.key).toUpperCase()}) ${priorPick.text || ''}`.trim() : String(priorPick.text || 'unknown'));
+
+  if (mode === 'contrarian-probe') {
+    let schemaStr = `{
+  "lecture_grounding": "Verify exact match or tension with the Retrieved Lecture Excerpt (or state none).",
+  "trap_check": "Probe negative words (NOT/EXCEPT/INCORRECT), scope words (primarily/always/only), or compiler/math traps.",
+  "contradiction_proof": "If and ONLY IF Attempt 1 is clearly false/inferior, prove why; otherwise write NONE.",
+  "contradicted": false,
+  "confidence": 0.90,
+  "alternateKey": "lowercase option letter or exact answer ONLY if contradicted=true, else ''"
+}`;
+    if (question.isMultipleChoice) {
+      schemaStr = `{
+  "lecture_grounding": "...",
+  "trap_check": "...",
+  "contradiction_proof": "...",
+  "contradicted": false,
+  "confidence": 0.90,
+  "alternateKeys": ["all verified true option letters if contradicted=true"],
+  "alternateKey": "primary letter if contradicted=true"
+}`;
+    } else if (question.questionType === 'select') {
+      schemaStr = `{
+  "lecture_grounding": "...",
+  "trap_check": "...",
+  "contradiction_proof": "...",
+  "contradicted": false,
+  "confidence": 0.90,
+  "alternateMatches": {"0": "<exact corrected choice text>"}
+}`;
+    }
+
+    const probePrompt = `Course: ${courseContext || 'University Course'} (${question.marks || 1} Marks)
+${lectureBlock}Question: ${question.questionText}
+Options / Controls:
+${optionsStr}
+
+ATTEMPT 1 PICK (THIS EXAM LOST ${missingGap} MARKS OVERALL WITH NO PER-QUESTION REVIEW):
+${priorLabel}
+${priorPick.reasoning ? `Prior Reasoning: ${priorPick.reasoning}` : ''}
+
+ROLE (Contrarian Academic Examiner):
+Fresh solvers echoed Attempt 1 identically — which guarantees repeating the same missing ${missingGap} marks unless a subtle trap is uncovered.
+Try to FALSIFY Attempt 1's pick ruthlessly. Set "contradicted": true ONLY if you discover a concrete factual, textbook, wording, or code/math contradiction proving Attempt 1 fell for a trap! Do NOT invent fake objections if Attempt 1 is genuinely rock solid.
+Return strictly valid JSON:
+${schemaStr}`;
+
+    const sys = 'You are an Adversarial Academic Examiner auditing borderline exam answers. Return strictly valid JSON with analysis before committing.';
+    const hit = await runFirstAvailableProvider(slots, sys, probePrompt, diagnostics, [], deadlineTs, null, []);
+    const parsed = hit && (hit.parsed || (hit.raw && hit.raw.parsed));
+    if (!parsed) {
+      return { action: 'keep_prior', contradicted: false, reason: 'Contrarian examiner unavailable.' };
+    }
+    const probeProvider = (hit && (hit.provider || (hit.raw && hit.raw.provider))) || 'ai';
+    const probeModel = (hit && (hit.modelName || (hit.raw && hit.raw.modelName))) || '';
+    const isContra = parsed.contradicted === true && (typeof parsed.confidence !== 'number' || parsed.confidence >= 0.85);
+    if (!isContra) {
+      return {
+        action: 'keep_prior',
+        contradicted: false,
+        confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.95,
+        reason: parsed.lecture_grounding || parsed.trap_check || 'Attempt 1 confirmed under contrarian review.'
+      };
+    }
+
+    const altPayload = {
+      ...parsed,
+      selectedKey: parsed.alternateKey || parsed.winnerKey || parsed.selectedKey,
+      selectedKeys: parsed.alternateKeys || parsed.winnerKeys || parsed.selectedKeys,
+      selectedMatches: parsed.alternateMatches || parsed.winnerMatches || parsed.selectedMatches
+    };
+    const normalized = normalizeSolvedResult(altPayload, question, `Contrarian Audit (${probeProvider})`, probeProvider, probeModel);
+    if (!normalized) {
+      return { action: 'keep_prior', contradicted: false, reason: 'Contrarian returned non-selectable key.' };
+    }
+    return {
+      action: 'upgrade',
+      contradicted: true,
+      selectedKey: normalized.selectedKey,
+      selectedKeys: normalized.selectedKeys,
+      selectedMatches: normalized.selectedMatches,
+      alternateKey: priorPick.key || null,
+      confidence: normalized.confidence,
+      reasoning: `[Contrarian Evidence Flip: ${parsed.contradiction_proof || normalized.reasoning}]`,
+      engine: normalized.engine
+    };
+  }
+
+  // Default: adjudicate-diff (Compare Attempt 1 vs Fresh v4.5 Solve when they disagree!)
+  const freshLabel = question.questionType === 'select'
+    ? JSON.stringify(freshAudit.selectedMatches || '')
+    : (question.isMultipleChoice && Array.isArray(freshAudit.selectedKeys)
+      ? freshAudit.selectedKeys.map(k => `(${k.toUpperCase()})`).join('+')
+      : `(${String(freshAudit.selectedKey || '').toUpperCase()}) ${((options.find(o => o.key.toLowerCase() === String(freshAudit.selectedKey || '').toLowerCase()) || {}).cleanText) || ''}`);
+
+  const adjPrompt = `Course: ${courseContext || 'University Course'} (${question.marks || 1} Marks)
+${lectureBlock}Question: ${question.questionText}
+Options / Controls:
+${optionsStr}
+
+CASE 1 — ATTEMPT 1 PICK (Exam missed exact ${missingGap} marks total):
+${priorLabel}
+${priorPick.reasoning ? `Reasoning: ${priorPick.reasoning}` : ''}
+
+CASE 2 — FRESH v4.5 JURY PICK (${freshAudit.engine || 'Blind Jury'}):
+${freshLabel}
+Reasoning: ${freshAudit.reasoning || ''}
+
+ROLE (High-Stakes Forensic Adjudicator):
+Attempt 1 scored ${missingGap} marks short of 100%, and our Fresh Jury (now equipped with full course RAG & cross-family models) chose a DIFFERENT answer.
+Audit both cases strictly against the Retrieved Course Lecture Excerpt & first principles:
+- Choose "upgrade" if Case 2 genuinely fixes an Attempt 1 error or aligns better with the course text.
+- Choose "keep_prior" ONLY if Attempt 1 was clearly right and Case 2 drifted.
+Return strictly valid JSON:
+{
+  "evidence_comparison": "Compare Case 1 vs Case 2 carefully against question wording and course text.",
+  "flaw_found": "Specific error in the losing case.",
+  "action": "upgrade or keep_prior",
+  "confidence": 0.96
+}`;
+
+  const adjSys = 'You are an impartial Forensic Academic Adjudicator deciding whether a retry answer genuinely improves upon Attempt 1. Output strictly valid JSON.';
+  const adjHit = await runFirstAvailableProvider(slots, adjSys, adjPrompt, diagnostics, [], deadlineTs, null, []);
+  const adjParsed = adjHit && (adjHit.parsed || (adjHit.raw && adjHit.raw.parsed));
+  if (!adjParsed) {
+    // Without adjudicator override, prefer fresh cross-family consensus over unknown legacy Attempt 1
+    return {
+      action: 'upgrade',
+      reasoning: freshAudit.reasoning,
+      engine: freshAudit.engine,
+      confidence: freshAudit.confidence || 0.92
+    };
+  }
+  const adjProvider = (adjHit && (adjHit.provider || (adjHit.raw && adjHit.raw.provider))) || 'ai';
+  const action = String(adjParsed.action || '').toLowerCase().includes('keep') ? 'keep_prior' : 'upgrade';
+  return {
+    action,
+    flawFound: adjParsed.flaw_found || '',
+    reasoning: adjParsed.evidence_comparison || freshAudit.reasoning,
+    confidence: typeof adjParsed.confidence === 'number' ? adjParsed.confidence : 0.96,
+    engine: `Forensic Adjudicator (${adjProvider})`
+  };
+}
+
+// 8. Message Listener for Shadow CSS, AI Council & Forensic Delta Audit
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'GET_SHADOW_CSS') {
@@ -899,6 +1146,16 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
         .catch((err) => {
           console.error('[StudyPilot Background] Shadow CSS fetch error:', err);
           sendResponse({ css: null });
+        });
+      return true;
+    }
+
+    if (request.action === 'AUDIT_DELTA_CANDIDATES') {
+      executeDeltaAuditChallenge(request.payload || {})
+        .then((result) => sendResponse({ success: true, result }))
+        .catch((err) => {
+          console.error('[StudyPilot Background] Delta audit error:', err);
+          sendResponse({ success: false, error: err.message || 'Delta audit failed' });
         });
       return true;
     }
@@ -935,8 +1192,10 @@ if (typeof module !== 'undefined' && module.exports) {
     safeExtractJson,
     extractOptionLetter,
     isMoodleUrl,
+    getModelFamily,
     buildSubjectPrompt,
     executeBackgroundAiSolve,
+    executeDeltaAuditChallenge,
     GROQ_MODELS,
     CEREBRAS_MODELS,
     FRONTIER_GEMINI_MODELS,
