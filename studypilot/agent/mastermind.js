@@ -18,12 +18,7 @@
   /**
    * Runtime memory cache for verified 100% solutions dynamically discovered in live attempts.
    */
-  const RUNTIME_PERFECT_SOLUTIONS = {
-    '245714': {
-      '1': { key: 'f', text: 'Both C & E' },
-      '2': { key: 'c', text: 'TFTP' }
-    }
-  };
+  const RUNTIME_PERFECT_SOLUTIONS = {};
 
   /**
    * Schema-versioned persistent key (v2) to purge any legacy poisoned historical caches.

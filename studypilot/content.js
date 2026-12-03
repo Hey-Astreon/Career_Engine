@@ -79,13 +79,9 @@
     return false;
   }
 
-  async function loadRelevantLectureDigest(Scribe, courseCtx, currentUrl) {
-    if (!Scribe || typeof Scribe.getCourseStorageKey !== 'function') return '';
+  async function loadCourseKnowledgeEntries(Scribe, courseCtx) {
+    if (!Scribe || typeof Scribe.getCourseStorageKey !== 'function') return [];
     const key = Scribe.getCourseStorageKey(courseCtx);
-    const quizSection = typeof Scribe.extractSectionCode === 'function'
-      ? (Scribe.extractSectionCode(courseCtx) || Scribe.extractSectionCode(document.title || '') || Scribe.extractSectionCode(currentUrl))
-      : '';
-
     let entries = [];
     try {
       if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
@@ -104,34 +100,78 @@
         }
       } catch (e) {}
     }
+    return Array.isArray(entries) ? entries.filter(e => e && e.digest) : [];
+  }
 
+  function retrieveLectureContextForQuestion(entries, question, Scribe, courseCtx, currentUrl) {
     if (!Array.isArray(entries) || entries.length === 0) return '';
+    const quizSection = (Scribe && typeof Scribe.extractSectionCode === 'function')
+      ? (Scribe.extractSectionCode(courseCtx) || Scribe.extractSectionCode(document.title || '') || Scribe.extractSectionCode(currentUrl || ''))
+      : '';
 
-    // 1. Exact section code match (e.g. Quiz 2.1.5 -> Lecture 2.1.5)
+    const stopWords = new Set(['what', 'which', 'following', 'statement', 'statements', 'true', 'false', 'correct', 'incorrect', 'about', 'that', 'this', 'with', 'from', 'into', 'used', 'using', 'between', 'under', 'both', 'none', 'above', 'these', 'have', 'been', 'will', 'does', 'when', 'where', 'only', 'most', 'more', 'such', 'than', 'system', 'systems', 'data', 'process', 'processes', 'model', 'modeling', 'design', 'development', 'concept', 'service', 'services', 'management', 'architecture', 'feature', 'features', 'phase', 'phases', 'enterprise', 'network', 'networks', 'application', 'applications', 'level', 'based', 'standard', 'primary', 'every', 'always', 'never']);
+    const optStr = Array.isArray(question && question.options) ? question.options.map(o => o.cleanText || '').join(' ') : '';
+    const selStr = Array.isArray(question && question.selectControls) ? question.selectControls.map(sc => sc.prompt || '').join(' ') : '';
+    const queryRaw = `${(question && question.questionText) || ''} ${optStr} ${selStr}`;
+
+    // Preserve technical short acronyms (GIS, BPM, SITS, JVM, TCP) + meaningful domain words >= 4 chars
+    const qTokens = Array.from(new Set(
+      queryRaw.split(/[^a-zA-Z0-9]+/).filter(tok => {
+        if (!tok) return false;
+        const low = tok.toLowerCase();
+        if (stopWords.has(low)) return false;
+        return tok.length >= 4 || (tok.length >= 2 && tok === tok.toUpperCase() && /[A-Z]/.test(tok));
+      }).map(t => t.toLowerCase())
+    ));
+
+    // Exact chapter match for section-specific quizzes
     if (quizSection) {
-      const exact = entries.find(e => e && e.sectionCode === quizSection);
-      if (exact && exact.digest) {
-        return `[From Lecture "${exact.activityTitle}"]\n${exact.digest}`;
+      const exact = entries.find(e => e.sectionCode === quizSection);
+      if (exact) {
+        return `[From Lecture "${exact.activityTitle || exact.sectionCode}"]\n${exact.digest}`;
       }
     }
 
-    // 2. Fallback: Title keyword overlap + most recent chapter in same module
-    const targetWords = `${courseCtx || ''} ${document.title || ''}`.toLowerCase().split(/\W+/).filter(w => w.length > 3);
-    let bestEntry = null;
-    let bestScore = 0;
-    for (const e of entries) {
-      if (!e || !e.digest) continue;
-      const hay = `${e.activityTitle || ''} ${e.digest}`.toLowerCase();
-      let overlap = 0;
-      targetWords.forEach(w => { if (hay.includes(w)) overlap++; });
-      if (overlap > bestScore) {
-        bestScore = overlap;
-        bestEntry = e;
-      }
-    }
+    // Score individual lines/chunks across all stored course lectures for per-question RAG
+    const scoredLines = [];
+    entries.forEach(entry => {
+      const titleLower = (entry.activityTitle || '').toLowerCase();
+      const lines = String(entry.digest || '').split(/\n+/).map(l => l.trim()).filter(Boolean);
+      lines.forEach(line => {
+        const lineLower = line.toLowerCase();
+        let score = 0;
+        let lineHits = 0;
+        qTokens.forEach(tok => {
+          const boundary = tok.length <= 4 ? new RegExp(`\\b${tok}\\b`, 'i') : null;
+          const inLine = boundary ? boundary.test(lineLower) : lineLower.includes(tok);
+          const inTitle = boundary ? boundary.test(titleLower) : titleLower.includes(tok);
+          if (inLine) {
+            lineHits++;
+            score += (tok.length <= 4 ? 3 : 2);
+          }
+          if (inTitle) score += 2;
+        });
+        if (lineHits >= 2 || score >= 6) {
+          scoredLines.push({
+            score,
+            section: entry.activityTitle || entry.sectionCode || 'Course Lecture',
+            line
+          });
+        }
+      });
+    });
 
-    if (!bestEntry) bestEntry = entries[entries.length - 1];
-    return bestEntry ? `[From Recent Course Section "${bestEntry.activityTitle || bestEntry.entryId}"]\n${bestEntry.digest}` : '';
+    if (scoredLines.length === 0) return '';
+    scoredLines.sort((a, b) => b.score - a.score);
+
+    const picked = [];
+    let totalLen = 0;
+    for (const item of scoredLines) {
+      if (picked.length >= 8 || totalLen + item.line.length + 40 > 1600) break;
+      picked.push(`[${item.section}] ${item.line}`);
+      totalLen += item.line.length + item.section.length + 5;
+    }
+    return picked.join('\n');
   }
 
   function saveQuizSelections(quizId, selections, selectionMeta = null, expectedAttemptCount = null, attemptId = null) {
@@ -713,13 +753,13 @@
     const lastAttemptSelections = pastAttempts.length > 0 ? pastAttempts[pastAttempts.length - 1].selections : null;
 
     try {
-      // Phase 0: Load Course Lecture Digest (RAG grounding) & Extract Pre-Solve Mastermind Constraints
-      const lectureDigest = await loadRelevantLectureDigest(Scribe, courseContext, window.location.href);
+      // Phase 0: Load All Cached Course Lecture Digests (Per-Question Multi-Chapter RAG) & Pre-Solve Constraints
+      const courseKnowledgeEntries = await loadCourseKnowledgeEntries(Scribe, courseContext);
       const constraints = (Mastermind && typeof Mastermind.extractConstraints === 'function' && !stakes.isHighStakes)
         ? Mastermind.extractConstraints(currentQuestions, pastAttempts, currentQuizId)
         : { hasVaultOrPerfect: false, confirmedKeys: {}, eliminatedTexts: {} };
 
-      // Phase 1: Blind-First Grounded Solve + Adversarial AI Review (with Constraint Exclusion)
+      // Phase 1: Parallel Blind Jury + Per-Question RAG + Devil's Advocate Arbitration
       const candidateAudits = [];
 
       for (let i = 0; i < currentQuestions.length; i++) {
@@ -740,17 +780,19 @@
         }
 
         if (i > 0) {
-          // Token-aware pacing between question AI solving calls to prevent burst rate limits
-          const paceMs = stakes.isHighStakes ? Math.round(1200 + Math.random() * 500) : Math.round(450 + Math.random() * 350);
+          // Balanced inter-question pacing across 17-30 question assessments
+          const paceMs = stakes.isHighStakes ? Math.round(900 + Math.random() * 400) : Math.round(400 + Math.random() * 300);
           await new Promise(r => setTimeout(r, paceMs));
         }
+
+        const qLectureContext = retrieveLectureContextForQuestion(courseKnowledgeEntries, q, Scribe, courseContext, window.location.href);
 
         if (activeHud) {
           activeHud.setState('solving', {
             total: currentQuestions.length,
             current: i + 1,
             questionNumber: q.questionNumber,
-            statusText: `Agent 2 & 3 (AI Council) solving Q${q.questionNumber}${lectureDigest ? ' + Lecture KB' : ''}...`
+            statusText: `Blind Jury solving Q${q.questionNumber}${qLectureContext ? ' + Lecture RAG' : ''}...`
           });
         }
 
@@ -758,7 +800,7 @@
         const isMultiMarkOrHighStakes = Boolean(stakes.isHighStakes || (q.marks && q.marks >= 2));
         const scholarAns = await Scholar.solveQuestion(q, courseContext, {
           ...config,
-          lectureDigest,
+          lectureDigest: qLectureContext,
           excludedOptionTexts: (constraints.eliminatedTexts && constraints.eliminatedTexts[qNum]) || [],
           previousSelection: prevChoice,
           previousSelections: lastAttemptSelections,
@@ -909,9 +951,10 @@
             }
 
             const isMissingMultiMarkOrHighStakes = Boolean(stakes.isHighStakes || (parsedQ.marks && parsedQ.marks >= 2));
+            const missingLectureCtx = retrieveLectureContextForQuestion(courseKnowledgeEntries, parsedQ, Scribe, courseContext, window.location.href);
             const scholarAns = await Scholar.solveQuestion(parsedQ, courseContext, {
               ...config,
-              lectureDigest,
+              lectureDigest: missingLectureCtx,
               isHighStakes: isMissingMultiMarkOrHighStakes,
               marks: parsedQ.marks || 1.0
             });
@@ -923,14 +966,26 @@
             const recoveryOk = await Sentry.actuateSelection(parsedQ, consensus, speedMode);
             if (recoveryOk) {
               const selKey = parsedQ.questionNumber || parsedQ.id || String(missing.questionNumber);
-              currentSelections[selKey] = consensus.selectedKey;
-              const recOpt = Array.isArray(parsedQ.options)
-                ? parsedQ.options.find(o => o.key.toLowerCase() === String(consensus.selectedKey).toLowerCase())
+              const recMultiKeys = (parsedQ.isMultipleChoice && Array.isArray(consensus.selectedKeys) && consensus.selectedKeys.length > 0)
+                ? consensus.selectedKeys.map(k => String(k).toLowerCase().trim())
                 : null;
+              const recChosenKey = recMultiKeys ? recMultiKeys.join('+') : consensus.selectedKey;
+              currentSelections[selKey] = recChosenKey;
+              let recText = '';
+              if (recMultiKeys && Array.isArray(parsedQ.options)) {
+                recText = recMultiKeys.map(mk => {
+                  const mo = parsedQ.options.find(o => o.key.toLowerCase() === mk);
+                  return mo ? mo.cleanText : '';
+                }).filter(Boolean).join(' + ');
+              } else if (Array.isArray(parsedQ.options)) {
+                const recOpt = parsedQ.options.find(o => o.key.toLowerCase() === String(consensus.selectedKey).toLowerCase());
+                recText = recOpt ? recOpt.cleanText : '';
+              }
               currentSelectionMeta[selKey] = {
                 questionSig: (Mastermind && typeof Mastermind.buildQuestionSig === 'function') ? Mastermind.buildQuestionSig(parsedQ) : (parsedQ.questionSig || ''),
-                selectedKey: consensus.selectedKey,
-                selectedText: recOpt ? recOpt.cleanText : ''
+                selectedKey: recChosenKey,
+                selectedKeys: recMultiKeys || undefined,
+                selectedText: recText
               };
             }
           }

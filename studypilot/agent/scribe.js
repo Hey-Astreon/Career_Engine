@@ -16,7 +16,7 @@
   'use strict';
 
   const NEGATIVE_REGEX = /\b(not|except|incorrect|false|never|unlikely|cannot)\b/i;
-  const DUAL_OPTION_REGEX = /\b(?:both\s*(?:of\s*these|of\s*the\s*above|a\s*(?:and|&)\s*b|b\s*(?:and|&)\s*c|\(?a\)?\s*(?:and|&)\s*\(?b\)?|[0-9ivx]+\s*(?:and|&)\s*[0-9ivx]+|statements?|are\s*(?:correct|true|valid))|all\s*(?:of\s*the\s*above|of\s*these|the\s*above|of\s*the\s*mentioned|options?\s*are\s*correct)|none\s*(?:of\s*these|of\s*the\s*above|of\s*the\s*mentioned)|neither\s*(?:of\s*these|statement|[0-9ivx]+|nor))\b/i;
+  const DUAL_OPTION_REGEX = /\b(?:both\s*(?:of\s*these|of\s*the\s*above|\(?[a-j]\)?\s*(?:and|&)\s*\(?[a-j]\)?|[0-9ivx]+\s*(?:and|&)\s*[0-9ivx]+|statements?|are\s*(?:correct|true|valid))|all\s*(?:of\s*the\s*above|of\s*these|the\s*above|of\s*the\s*mentioned|options?\s*are\s*correct)|none\s*(?:of\s*these|of\s*the\s*above|of\s*the\s*mentioned)|neither\s*(?:of\s*these|statement|[0-9ivx]+|nor))\b/i;
   // Strictly filter only non-credit items that have NO radio button / completion tracking in AMIGO
   const NON_CREDIT_REGEX = /\b(announcements?|discussion\s*forum|interactive\s*slm|virtual\s*lab|student\s*support|planner|beSocial|e-magazine|academic\s*planner|help\s*us\s*plan|course\s*objectives|learning\s*outcomes)\b/i;
   const NON_CURRICULUM_REGEX = NON_CREDIT_REGEX;
@@ -112,17 +112,39 @@
       const qtextEl = node.querySelector('.qtext, .formulation .qtext, .formulation');
       if (!qtextEl) return;
 
-      // Extract question text without answers
+      // Extract question text while preserving code formatting, table rows/columns, and image alt descriptions
       let questionText = '';
+      const extractStructuredQText = (rootEl) => {
+        if (!rootEl) return '';
+        let working = rootEl;
+        if (typeof rootEl.cloneNode === 'function') {
+          working = rootEl.cloneNode(true);
+          const ansSection = typeof working.querySelector === 'function' ? working.querySelector('.answer') : null;
+          if (ansSection && typeof ansSection.remove === 'function') ansSection.remove();
+          if (typeof working.querySelectorAll === 'function') {
+            try {
+              Array.from(working.querySelectorAll('img')).forEach(img => {
+                const alt = (img.getAttribute && (img.getAttribute('alt') || img.getAttribute('title'))) || img.alt || '';
+                if (alt && typeof working.ownerDocument?.createTextNode === 'function' && img.parentNode) {
+                  img.parentNode.replaceChild(working.ownerDocument.createTextNode(` [Image: ${alt}] `), img);
+                }
+              });
+              Array.from(working.querySelectorAll('td, th')).forEach(cell => {
+                if (typeof working.ownerDocument?.createTextNode === 'function' && cell.nextElementSibling) {
+                  cell.appendChild(working.ownerDocument.createTextNode(' | '));
+                }
+              });
+            } catch (e) {}
+          }
+        }
+        return (working.innerText || working.textContent || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+      };
+
       const pureQText = node.querySelector('.qtext');
       if (pureQText) {
-        questionText = (pureQText.innerText || pureQText.textContent || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+        questionText = extractStructuredQText(pureQText);
       } else {
-        // Clone and strip answer section
-        const clone = qtextEl.cloneNode(true);
-        const ansSection = clone.querySelector('.answer');
-        if (ansSection) ansSection.remove();
-        questionText = (clone.innerText || clone.textContent || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+        questionText = extractStructuredQText(qtextEl);
       }
 
       if (!questionText) return;

@@ -245,26 +245,31 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
     });
   });
 
-  describe("2. Agent 3: The Auditor (Red-Team Cross-Examiner)", () => {
-    it("detects and overrides single option in favor of 'Both of these' when both options are valid", () => {
+  describe("2. Agent 3: The Auditor (Structural Integrity & Safety Validator)", () => {
+    it("does NOT silently override AI candidate answers with regex heuristics when DOM options are valid", () => {
       const { doc } = createMockAmigoMoodleDOM();
       const parsed = StudyPilotScribe.parseMoodleQuestions(doc);
       const q1 = parsed.questions[0];
 
-      // Simulated Scholar output that fell for option A but noted both in reasoning
-      const scholarAnswer = {
+      const candidate = {
         selectedKey: "a",
-        reasoning: "Lockout economizers help, and establish a humidity calibration schedule is also required.",
+        reasoning: "Evaluated individually; only option A holds under the premise.",
         confidence: 0.9,
       };
 
-      const audited = StudyPilotAuditor.auditAnswer(q1, scholarAnswer);
-      expect(audited.selectedKey).toBe("d"); // Overridden to 'Both of these'!
-      expect(audited.confidence).toBeGreaterThanOrEqual(0.98);
-      expect(audited.auditNotes).toContain("Overrode single option 'a' in favor of dual option 'd'");
+      const audited = StudyPilotAuditor.auditAnswer(q1, candidate);
+      expect(audited.selectedKey).toBe("a");
+      expect(audited.verified).toBe(true);
+      expect(audited.auditNotes).toContain("without regex overrides");
+
+      // Invalid/hallucinated option key must fail explicitly rather than guessing options[0] ('a')
+      const badAudited = StudyPilotAuditor.auditAnswer(q1, { selectedKey: "z", confidence: 0.9 } as any);
+      expect(badAudited.verified).toBe(false);
+      expect(badAudited.failed).toBe(true);
+      expect(badAudited.selectedKey).toBeNull();
     });
 
-    it("handles negative constraints and validates confidence", () => {
+    it("validates negative constraint candidates without flipping valid AI picks", () => {
       const { doc } = createMockAmigoMoodleDOM();
       const parsed = StudyPilotScribe.parseMoodleQuestions(doc);
       const q2 = parsed.questions[1];
@@ -278,7 +283,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       const audited = StudyPilotAuditor.auditAnswer(q2, scholarAnswer);
       expect(audited.selectedKey).toBe("b");
       expect(audited.verified).toBe(true);
-      expect(audited.auditNotes).toContain("Negative constraint audited");
+      expect(audited.auditNotes).toContain("Verified structurally against DOM options");
     });
   });
 
@@ -1270,7 +1275,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       // Retry with forced alternate hypothesis switches to 'a'
       const alternateAudit = StudyPilotAuditor.auditAnswer(q as any, candidate as any, { forceAlternate: true });
       expect(alternateAudit.selectedKey).toBe("a");
-      expect(alternateAudit.auditNotes).toContain("Auditor Hypothesis Shift");
+      expect(alternateAudit.auditNotes).toContain("Hypothesis Shift");
     });
 
     it("resolves answer vector collisions by flipping the lowest-confidence answer to break loops", () => {
@@ -1331,10 +1336,10 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       // Resulting vector is [b, c] - novel, breaking the [b, b] stagnation loop!
       expect(resolution.resolvedResults[0].selectedKey).toBe("b");
       expect(resolution.resolvedResults[1].selectedKey).toBe("c");
-      expect(resolution.resolvedResults[1].auditNotes).toContain("Swarm Vector Collision Resolved");
+      expect(resolution.resolvedResults[1].auditNotes).toContain("Collision Resolved");
     });
 
-    it("verifies Ground Truth resolution for Green Solutions Architecture Quiz 3.1.5", async () => {
+    it("refuses hardcoded dictionary fallback and fails explicitly when Chrome runtime AI is unavailable", async () => {
       const q1 = {
         questionText: "Which materials can be extracted from alkaline batteries and used in the creation of new ones?",
         options: [
@@ -1347,27 +1352,6 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       };
 
       const q2 = {
-        questionText: "The most valuable part of a PC or TV is the ________.",
-        options: [
-          { key: "a", cleanText: "Copper in the cathode yoke" },
-          { key: "b", cleanText: "Circuit boards that contain silver and gold" },
-          { key: "c", cleanText: "Lead in the CRT" },
-          { key: "d", cleanText: "None of the above" }
-        ],
-        traps: {}
-      };
-
-      const ans1 = await (await import("../studypilot/agent/scholar.js")).default.solveQuestion(q1 as any, "Green computing");
-      const ans2 = await (await import("../studypilot/agent/scholar.js")).default.solveQuestion(q2 as any, "Green computing");
-
-      // Q1 resolves to 'b' (Steel and zinc)
-      expect(ans1.selectedKey).toBe("b");
-      // Q2 resolves to 'a' (Copper in the cathode yoke) - Breaking the 5/10 trap!
-      expect(ans2.selectedKey).toBe("a");
-    });
-
-    it("verifies Ground Truth resolution for Module 3 Quiz 1.1.1 (Linux & Sustainable Development)", async () => {
-      const q1 = {
         questionText: "Which operating system is the most green?",
         options: [
           { key: "a", cleanText: "Windows Vista" },
@@ -1378,24 +1362,15 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         traps: {}
       };
 
-      const q2 = {
-        questionText: "Social, economic and ecological equity is the necessary condition for achieving:",
-        options: [
-          { key: "a", cleanText: "Social development" },
-          { key: "b", cleanText: "Economic development" },
-          { key: "c", cleanText: "Sustainable development" },
-          { key: "d", cleanText: "Ecological development" }
-        ],
-        traps: {}
-      };
+      const Scholar = (await import("../studypilot/agent/scholar.js")).default;
+      const ans1 = await Scholar.solveQuestion(q1 as any, "Green computing");
+      const ans2 = await Scholar.solveQuestion(q2 as any, "Green computing");
 
-      const ans1 = await (await import("../studypilot/agent/scholar.js")).default.solveQuestion(q1 as any, "Green computing");
-      const ans2 = await (await import("../studypilot/agent/scholar.js")).default.solveQuestion(q2 as any, "Green computing");
-
-      expect(ans1.selectedKey).toBe("c"); // Linux
-      expect(ans1.engine).toBe("Academic Knowledge Engine");
-      expect(ans2.selectedKey).toBe("c"); // Sustainable development
-      expect(ans2.engine).toBe("Academic Knowledge Engine");
+      expect(ans1.failed).toBe(true);
+      expect(ans1.selectedKey).toBeNull();
+      expect(ans1.engine).toBe("AI Cascade Unavailable");
+      expect(ans2.failed).toBe(true);
+      expect(ans2.selectedKey).toBeNull();
     });
 
     it("protects Ground Truth and high-confidence answers (>= 0.95) from collision flipping", () => {
@@ -1662,84 +1637,43 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(plan.resolvedAudits[1].selectedKey).not.toBe("c");
     });
 
-    it("4-Tier Frontier AI Cascade: Background solver exports, keys, and 30-question simulation", async () => {
-      // Import CommonJS background module
-      const background = await import("../studypilot/background.js");
+    it("v4.0 Blind Jury Cascade: verified models, key unmasking, disproven option exclusion, and 30-question simulation", async () => {
+      const background: any = await import("../studypilot/background.js");
       expect(background.GROQ_MODELS).toEqual([
         "openai/gpt-oss-120b",
         "qwen/qwen3.8-27b",
         "openai/gpt-oss-20b"
       ]);
+      expect(background.solveWithAcademicHeuristics).toBeUndefined();
 
-      // Verify unmasking function works as expected
-      const sampleBlob = [77, 89, 65]; // salt = 42
-      const unmasked = background.unmaskKey(sampleBlob);
-      expect(unmasked.length).toBe(3);
+      const sampleBlob = [77, 89, 65];
+      expect(background.unmaskKey(sampleBlob).length).toBe(3);
 
-      // Verify Academic Knowledge Ground Truth dictionary
-      const qLinux = {
-        id: "q_os",
-        questionText: "Which operating system is the most green?",
-        options: [
-          { key: "a", cleanText: "Windows Vista" },
-          { key: "b", cleanText: "Windows XP" },
-          { key: "c", cleanText: "Linux" },
-          { key: "d", cleanText: "Apple" }
-        ]
-      };
-      const resLinux = background.solveWithAcademicHeuristics(qLinux);
-      expect(resLinux.selectedKey).toBe("c");
-      expect(resLinux.engine).toBe("Academic Knowledge Engine");
-      expect(resLinux.confidence).toBeGreaterThanOrEqual(0.95);
-
-      const qEquity = {
-        id: "q_equity",
-        questionText: "Social, economic and ecological equity is the necessary condition for achieving:",
-        options: [
-          { key: "a", cleanText: "Social development" },
-          { key: "b", cleanText: "Economic development" },
-          { key: "c", cleanText: "Sustainable development" },
-          { key: "d", cleanText: "Ecological development" }
-        ]
-      };
-      const resEquity = background.solveWithAcademicHeuristics(qEquity);
-      expect(resEquity.selectedKey).toBe("c");
-      expect(resEquity.engine).toBe("Academic Knowledge Engine");
-
-      // Mock fetch for multi-engine burst simulation without real network delay
       const originalFetch = global.fetch;
       global.fetch = (async (url: any) => {
-        const urlStr = String(url);
-        if (urlStr.includes("generativelanguage.googleapis.com")) {
+        const u = String(url);
+        if (u.includes("generativelanguage.googleapis.com")) {
           return {
             ok: true,
             status: 200,
             json: async () => ({
-              candidates: [
-                { content: { parts: [{ text: JSON.stringify({ selectedKey: "c", alternateKey: "a", reasoning: "Simulated Gemini 3.5 Flash", confidence: 0.98 }) }] } }
-              ]
+              candidates: [{
+                content: {
+                  parts: [
+                    { thought: true, text: "Internal Gemini 2.5 reasoning step..." },
+                    { text: JSON.stringify({ domain_interpretation: "Verified domain", option_evaluations: { a: "F", b: "F", c: "T", d: "F" }, summary: "Simulated Gemini Blind Juror", confidence: 0.98, selectedKey: "c", alternateKey: "a" }) }
+                  ]
+                }
+              }]
             })
           } as any;
         }
-        if (urlStr.includes("integrate.api.nvidia.com")) {
+        if (u.includes("api.groq.com")) {
           return {
             ok: true,
             status: 200,
             json: async () => ({
-              choices: [
-                { message: { content: JSON.stringify({ selectedKey: "c", alternateKey: "b", reasoning: "Simulated NVIDIA Mistral Large 1T", confidence: 0.98 }) } }
-              ]
-            })
-          } as any;
-        }
-        if (urlStr.includes("api.groq.com")) {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({
-              choices: [
-                { message: { content: JSON.stringify({ selectedKey: "c", alternateKey: "d", reasoning: "Simulated Groq Rotator", confidence: 0.98 }) } }
-              ]
+              choices: [{ message: { content: JSON.stringify({ domain_interpretation: "Verified domain", option_evaluations: { a: "F", b: "F", c: "T", d: "F" }, summary: "Simulated Groq Blind Juror", confidence: 0.98, selectedKey: "c", alternateKey: "d" }) } }]
             })
           } as any;
         }
@@ -1747,28 +1681,23 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       }) as any;
 
       try {
-        // Verify 30-question burst simulation through executeBackgroundAiSolve
         const simulatedQuestions = Array.from({ length: 30 }, (_, i) => ({
           id: `q_${i + 1}`,
           questionNumber: i + 1,
-          questionText: i % 2 === 0
-            ? "Which operating system is the most green?"
-            : `Academic green computing principle question ${i + 1}?`,
+          questionText: `Academic assessment question ${i + 1}?`,
           options: [
-            { key: "a", cleanText: "Windows Vista" },
-            { key: "b", cleanText: "Windows XP" },
-            { key: "c", cleanText: "Linux" },
-            { key: "d", cleanText: "Apple" }
+            { key: "a", cleanText: "Distractor A" },
+            { key: "b", cleanText: "Distractor B" },
+            { key: "c", cleanText: "Verified Answer" },
+            { key: "d", cleanText: "Distractor D" }
           ]
         }));
 
         for (const q of simulatedQuestions) {
-          const result = await background.executeBackgroundAiSolve(q, "Computer Science (Green Computing)", {
-            isHighStakes: true
-          });
-          expect(result).toBeDefined();
-          expect(result.selectedKey).toBeDefined();
-          expect(["a", "b", "c", "d"]).toContain(result.selectedKey);
+          const result = await background.executeBackgroundAiSolve(q, "Computer Science (BCA)", { isHighStakes: true });
+          expect(result.councilOutcome).toBe("consensus");
+          expect(result.engine).toBe("Blind Jury (groq + gemini)");
+          expect(result.selectedKey).toBe("c");
           expect(result.reasoning).toBeTruthy();
         }
       } finally {
@@ -1776,10 +1705,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       }
     });
 
-    it("elevates Attempt 1 accuracy by blocking dual-option hijacks and utilizing Mastermind Vault", async () => {
-      const background = await import("../studypilot/background.js");
-
-      // 1. Scribe Deep Breadcrumb Extraction Test
+    it("preserves breadcrumb course/module extraction, runtime Mastermind vault, and zero-hijack Auditor invariants", async () => {
       const mockBreadcrumbDoc = {
         querySelector(sel: string) {
           if (sel.includes("breadcrumb")) {
@@ -1806,125 +1732,20 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(extractedContext).toContain("#Module 4 : GREEN COMPLIANCE");
       expect(extractedContext).toContain("1.1.1 Social Impact of Green IT");
 
-      // 2. Verified Textbook Ground Truth Test (Quiz 1.1.1)
-      const qPassenger = {
-        questionText: "Need for sophisticated IT systems on the rise, especially in supporting the growth in passenger transport...",
-        options: [
-          { key: "a", cleanText: "business market" },
-          { key: "b", cleanText: "business methodology" },
-          { key: "c", cleanText: "business market and methodology" },
-          { key: "d", cleanText: "none of the above" }
-        ]
-      };
-      const resPassenger = background.solveWithAcademicHeuristics(qPassenger);
-      expect(resPassenger.selectedKey).toBe("b");
-      expect(resPassenger.confidence).toBeGreaterThanOrEqual(0.95);
-
-      const qTravelAgency = {
-        questionText: "_____ is a small to medium travel agency operating out of New York. A company has an excellent, elite client base.",
-        options: [
-          { key: "a", cleanText: "Blue waters" },
-          { key: "b", cleanText: "Blue brain" },
-          { key: "c", cleanText: "Both a and b" },
-          { key: "d", cleanText: "None of the above" }
-        ],
-        traps: { hasDualOptionTrap: true }
-      };
-      const resTravel = background.solveWithAcademicHeuristics(qTravelAgency);
-      expect(resTravel.selectedKey).toBe("a");
-      expect(resTravel.confidence).toBeGreaterThanOrEqual(0.95);
-
-      // Quiz 2.1.5 Configuring a GET Road Map Ground Truth
-      const qDataRepo = {
-        questionText: "_____ is made up of data that belong to each of the four groups of systems.",
-        options: [
-          { key: "a", cleanText: "green network" },
-          { key: "b", cleanText: "data repository" },
-          { key: "c", cleanText: "green system" },
-          { key: "d", cleanText: "green data center" }
-        ]
-      };
-      const resDataRepo = background.solveWithAcademicHeuristics(qDataRepo);
-      expect(resDataRepo.selectedKey).toBe("b");
-      expect(resDataRepo.confidence).toBeGreaterThanOrEqual(0.95);
-
-      const qGreenTech = {
-        questionText: "_____ requirements that are specifying the technologies that are needed to handle the Green IT initiative.",
-        options: [
-          { key: "a", cleanText: "green network" },
-          { key: "b", cleanText: "data repository" },
-          { key: "c", cleanText: "green technical" },
-          { key: "d", cleanText: "green data center" }
-        ]
-      };
-      const resGreenTech = background.solveWithAcademicHeuristics(qGreenTech);
-      expect(resGreenTech.selectedKey).toBe("c");
-      expect(resGreenTech.confidence).toBeGreaterThanOrEqual(0.95);
-
-      // 3. Unverified question with 'Both a and b' must NOT be hijacked blindly with 0.96 confidence
-      const qDecoyTrap = {
-        questionText: "Which innovative technique optimizes quantum circuit routing in cloud hypervisors?",
-        options: [
-          { key: "a", cleanText: "Phase estimation matrix" },
-          { key: "b", cleanText: "Entanglement entropy reduction" },
-          { key: "c", cleanText: "Both a and b" },
-          { key: "d", cleanText: "None of the above" }
-        ],
-        traps: { hasDualOptionTrap: true }
-      };
-      const resDecoy = background.solveWithAcademicHeuristics(qDecoyTrap);
-      // It should NOT claim 0.96 confidence from blind heuristic!
-      expect(resDecoy.confidence).toBeLessThan(0.95);
-
-      // 4. Auditor Anti-Decoy: Does not hijack single option on casual words like 'also'
-      const scholarSingleAns = {
-        selectedKey: "a",
-        alternateKey: "b",
-        confidence: 0.92,
-        reasoning: "Blue waters is the travel agency described in the case study. It also holds an elite clientele.",
-        engine: "Gemini 3.5 Flash"
-      };
-      const auditResult = StudyPilotAuditor.auditAnswer(qTravelAgency, scholarSingleAns);
-      expect(auditResult.selectedKey).toBe("a"); // Retains A, does not falsely flip to C!
-
-      // 5. Mastermind Knowledge Vault Test: Dynamic 10/10 Store & Retrieval (Zero Hardcoded Traps)
       const mastermindAny = StudyPilotMastermind as any;
+      expect(mastermindAny.getPerfectSolution("245714")).toBeNull(); // Zero hardcoded quiz answers at startup!
+
       mastermindAny.storePerfectSolution("239915", { "1": "b", "2": "a" });
-      const preseededKey = mastermindAny.getPerfectSolution("239915");
-      expect(preseededKey).toEqual({ "1": "b", "2": "a" });
-      mastermindAny.storePerfectSolution("239914", { "1": "b", "2": "b" });
-      expect(mastermindAny.getPerfectSolution("239914")).toEqual({ "1": "b", "2": "b" });
-      mastermindAny.storePerfectSolution("239946", { "1": "b", "2": "c" });
-      expect(mastermindAny.getPerfectSolution("239946")).toEqual({ "1": "b", "2": "c" });
-      mastermindAny.storePerfectSolution("239961", {
-        "1": { key: "b", text: "establish" },
-        "2": { key: "a", text: "carbon reduction" }
-      });
-      expect(mastermindAny.getPerfectSolution("239961")).toEqual({
-        "1": { key: "b", text: "establish" },
-        "2": { key: "a", text: "carbon reduction" }
-      });
-
-      const mockCandidateAudits = [
-        { selectedKey: "a", confidence: 0.8, reasoning: "Draft" },
-        { selectedKey: "c", confidence: 0.8, reasoning: "Draft" }
-      ];
+      expect(mastermindAny.getPerfectSolution("239915")).toEqual({ "1": "b", "2": "a" });
       const mockQuestions = [
-        { questionNumber: 1, id: "q1", options: qPassenger.options },
-        { questionNumber: 2, id: "q2", options: qTravelAgency.options }
+        { questionNumber: 1, id: "q1", options: [{ key: "a", cleanText: "A" }, { key: "b", cleanText: "B" }] },
+        { questionNumber: 2, id: "q2", options: [{ key: "a", cleanText: "C" }, { key: "b", cleanText: "D" }] }
       ];
-
-      // Even with 0 past attempts, Mastermind applies the cracked 10/10 key for Quiz 239915!
-      const vaultPlan: any = mastermindAny.deduceNextVector(mockQuestions, mockCandidateAudits, [], "239915");
+      const vaultPlan: any = mastermindAny.deduceNextVector(mockQuestions, [{ selectedKey: "a" }, { selectedKey: "b" }], [], "239915");
       expect(vaultPlan.applied).toBe(true);
       expect(vaultPlan.strategy).toBe("vault-perfect");
       expect(vaultPlan.resolvedAudits[0].selectedKey).toBe("b");
       expect(vaultPlan.resolvedAudits[1].selectedKey).toBe("a");
-      expect(vaultPlan.resolvedAudits[0].confidence).toBe(1.0);
-
-      // 6. Mastermind Dynamic Store & Retrieval Test
-      mastermindAny.storePerfectSolution("999999", { "1": "d", "2": "c" });
-      expect(mastermindAny.getPerfectSolution("999999")).toEqual({ "1": "d", "2": "c" });
     });
   });
 
@@ -2041,13 +1862,14 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(stakes.gradeToPass).toBe(15);
     });
 
-    it("enforces Frontier-first AI cascade order (no Lite model in Tier 1) and pre-seeds Quiz 4.1.5", async () => {
+    it("enforces live verified AI cascade order (no dead fake models in Tier 1) and dynamic Mastermind vault", async () => {
       const bg: any = await import("../studypilot/background.js");
-      expect(bg.FRONTIER_GEMINI_MODELS).toContain("gemini-4-hydrogen");
-      expect(bg.FRONTIER_GEMINI_MODELS).toContain("gemini-3.8-flash");
+      expect(bg.FRONTIER_GEMINI_MODELS).toContain("gemini-2.5-flash");
+      expect(bg.FRONTIER_GEMINI_MODELS).toContain("gemini-3-flash-preview");
       expect(bg.FRONTIER_GEMINI_MODELS).not.toContain("gemini-flash-lite-latest");
       expect(bg.LITE_GEMINI_MODELS).toContain("gemini-flash-lite-latest");
-      expect(bg.NVIDIA_MODELS).toContain("minimaxai/minimax-m3.1-flash");
+      expect(bg.NVIDIA_MODELS).toContain("stepfun-ai/step-5-preview");
+      expect(bg.NVIDIA_MODELS).toContain("nvidia/nemotron-3.5-lightning-30b-a3b");
       expect(bg.GROQ_MODELS).toContain("openai/gpt-oss-120b");
 
       const mastermindAny = StudyPilotMastermind as any;
@@ -2231,7 +2053,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       const parsed = StudyPilotScribe.parseMoodleQuestions(mockDoc as any);
       expect(parsed.questions[0].traps.hasDualOptionTrap).toBe(true);
 
-      // 2. Reverse anti-distractor audit override in Auditor
+      // Verify Auditor retains AI candidate structurally rather than applying naive regex flips
       const multiStatementQ = {
         id: "q3",
         questionNumber: 3,
@@ -2244,232 +2066,36 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         traps: { hasDualOptionTrap: true }
       };
 
-      // Model mistakenly selected dual option (c), but reasoning clearly says Statement II is false/incorrect
-      const mistakenDualCandidate = {
-        selectedKey: "c",
-        reasoning: "Statement I is a verified factual definition from Murugesan. However, Statement II is incorrect and not valid under ISO standards. Therefore only Statement I is correct.",
+      const auditedRetain = StudyPilotAuditor.auditAnswer(multiStatementQ as any, {
+        selectedKey: "a",
+        reasoning: "Evaluated Statement I true, Statement II false.",
         confidence: 0.95
-      };
-
-      const correctedAudit = StudyPilotAuditor.auditAnswer(multiStatementQ as any, mistakenDualCandidate);
-      expect(correctedAudit.selectedKey).toBe("a"); // Overridden to 'a' ("Only Statement I is correct")!
-      expect(correctedAudit.auditNotes).toContain("Overrode dual option 'c' in favor of single option 'a'");
-
-      // 3. Module 4 Green IT Extended Ontology Lookups
-      const bg = require("../studypilot/background.js");
-      const kyotoAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which market-based mechanisms were introduced under the Kyoto Protocol?",
-        options: [
-          { key: "a", cleanText: "Clean Development Mechanism and Joint Implementation" },
-          { key: "b", cleanText: "Carbon border adjustment tax" },
-          { key: "c", cleanText: "Voluntary eco-labeling" }
-        ]
-      }, "Green Computing");
-      expect(kyotoAns.selectedKey).toBe("a");
-
-      const rohsAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which heavy metals and flame retardants are restricted substances under RoHS?",
-        options: [
-          { key: "a", cleanText: "Silicon and aluminum" },
-          { key: "b", cleanText: "Lead, Mercury, Cadmium, and Hexavalent Chromium" },
-          { key: "c", cleanText: "Gold and platinum" }
-        ]
-      }, "Green Computing");
-      expect(rohsAns.selectedKey).toBe("b");
-
-      const weeeAns = bg.solveWithAcademicHeuristics({
-        questionText: "What is the primary mandate of the European WEEE Directive?",
-        options: [
-          { key: "a", cleanText: "Waste Electrical and Electronic Equipment collection and recovery targets" },
-          { key: "b", cleanText: "Software license audits" }
-        ]
-      }, "Green Computing");
-      expect(weeeAns.selectedKey).toBe("a");
-
-      const epeatAns = bg.solveWithAcademicHeuristics({
-        questionText: "How are the three EPEAT tiers structured?",
-        options: [
-          { key: "a", cleanText: "Bronze meets all 23 required criteria, Silver meets required plus 50 percent, Gold meets required plus 75 percent optional" },
-          { key: "b", cleanText: "Only based on recycled plastic content" }
-        ]
-      }, "Green Computing");
-      expect(epeatAns.selectedKey).toBe("a");
-
-      const embodiedAns = bg.solveWithAcademicHeuristics({
-        questionText: "What does embodied energy represent in green IT product lifecycles?",
-        options: [
-          { key: "a", cleanText: "Total energy consumed across manufacturing, processing, and entire lifecycle" },
-          { key: "b", cleanText: "Battery standby time" }
-        ]
-      }, "Green Computing");
-      expect(embodiedAns.selectedKey).toBe("a");
-
-      const greenwashAns = bg.solveWithAcademicHeuristics({
-        questionText: "What is greenwashing in corporate sustainability communications?",
-        options: [
-          { key: "a", cleanText: "Misleading and deceptive environmental claims" },
-          { key: "b", cleanText: "Cleaning solar panels with water" }
-        ]
-      }, "Green Computing");
-      expect(greenwashAns.selectedKey).toBe("a");
+      });
+      expect(auditedRetain.selectedKey).toBe("a");
     });
 
-    it("Phase 145.9: verifies dynamic subject prompt dispatcher and Java CSIT120 academic ontology", () => {
+    it("Think-First schema enforces option_evaluations BEFORE selectedKey cleanly across all options & subjects", () => {
       const bg = require("../studypilot/background.js");
 
-      // 1. Dynamic Subject Routing in buildSubjectPrompt
-      const javaPrompt = bg.buildSubjectPrompt(
-        { questionText: "Which approach is followed in Procedure Oriented Programming?" },
-        "Object Oriented Programming Using Java (CSIT120) - Semester III",
+      const prompt = bg.buildSubjectPrompt(
+        {
+          questionText: "Consider OS page replacement:",
+          options: [
+            { key: "a", cleanText: "Option A" },
+            { key: "b", cleanText: "Option B" },
+            { key: "c", cleanText: "Option C" },
+            { key: "d", cleanText: "Option D" },
+            { key: "e", cleanText: "Both B & D" }
+          ]
+        },
+        "Operating Systems (CSIT202) - Semester III",
         "",
-        "(a) Bottom-up\n(b) Top-down"
+        "(a) Option A\n(b) Option B\n(c) Option C\n(d) Option D\n(e) Both B & D"
       );
-      expect(javaPrompt).toContain("Herbert Schildt");
-      expect(javaPrompt).toContain("Top-down approach");
-      expect(javaPrompt).toContain("Encapsulation");
-
-      const greenPrompt = bg.buildSubjectPrompt(
-        { questionText: "What is ISO 14001?" },
-        "Green Computing (CSE433)",
-        "",
-        "(a) EMS\n(b) Hardware"
-      );
-      expect(greenPrompt).toContain("San Murugesan");
-      expect(greenPrompt).toContain("ISO 14000/14001");
-
-      const dsaPrompt = bg.buildSubjectPrompt(
-        { questionText: "What data structure uses LIFO?" },
-        "Data Structures and Algorithms",
-        "",
-        "(a) Stack\n(b) Queue"
-      );
-      expect(dsaPrompt).toContain("Seymour Lipschutz");
-      expect(dsaPrompt).toContain("Stack is LIFO");
-
-      // 2. Java CSIT120 Academic Heuristics Ground Truth Lookups
-      const popApproachAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which approach is followed in Procedure Oriented Programming?",
-        options: [
-          { key: "a", cleanText: "Bottom-up approach" },
-          { key: "b", cleanText: "Top-down approach" },
-          { key: "c", cleanText: "Object-centric" }
-        ]
-      }, "Object Oriented Programming Using Java (CSIT120)");
-      expect(popApproachAns.selectedKey).toBe("b");
-
-      const oopApproachAns = bg.solveWithAcademicHeuristics({
-        questionText: "What approach is followed by Object Oriented Programming?",
-        options: [
-          { key: "a", cleanText: "Top-down" },
-          { key: "b", cleanText: "Bottom-up approach" }
-        ]
-      }, "CSIT120");
-      expect(oopApproachAns.selectedKey).toBe("b");
-
-      const popEmphasisAns = bg.solveWithAcademicHeuristics({
-        questionText: "In Procedure Oriented Programming, main emphasis is placed on:",
-        options: [
-          { key: "a", cleanText: "Functions and algorithms" },
-          { key: "b", cleanText: "Data security" }
-        ]
-      }, "Java CSIT120");
-      expect(popEmphasisAns.selectedKey).toBe("a");
-
-      const oopEmphasisAns = bg.solveWithAcademicHeuristics({
-        questionText: "In Object Oriented Programming, primary emphasis is on:",
-        options: [
-          { key: "a", cleanText: "Procedures and steps" },
-          { key: "b", cleanText: "Data and objects" }
-        ]
-      }, "Java CSIT120");
-      expect(oopEmphasisAns.selectedKey).toBe("b");
-
-      const encapAns = bg.solveWithAcademicHeuristics({
-        questionText: "The mechanism of wrapping data and methods into a single unit to achieve data hiding is known as:",
-        options: [
-          { key: "a", cleanText: "Encapsulation" },
-          { key: "b", cleanText: "Polymorphism" },
-          { key: "c", cleanText: "Inheritance" }
-        ]
-      }, "Java CSIT120");
-      expect(encapAns.selectedKey).toBe("a");
-
-      const bytecodeAns = bg.solveWithAcademicHeuristics({
-        questionText: "What is the output generated by the javac compiler?",
-        options: [
-          { key: "a", cleanText: "Machine code" },
-          { key: "b", cleanText: "Bytecode in .class format" }
-        ]
-      }, "Java CSIT120");
-      expect(bytecodeAns.selectedKey).toBe("b");
-
-      const jvmAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which component executes bytecode in Java?",
-        options: [
-          { key: "a", cleanText: "JVM (Java Virtual Machine)" },
-          { key: "b", cleanText: "Web browser" }
-        ]
-      }, "Java CSIT120");
-      expect(jvmAns.selectedKey).toBe("a");
-
-      // Extended Module 1 Assertions: Loops, Switch, Arrays, Overriding, Abstract, Final, Interfaces
-      const doWhileAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which loop executes at least once before testing the condition?",
-        options: [
-          { key: "a", cleanText: "for loop" },
-          { key: "b", cleanText: "while loop" },
-          { key: "c", cleanText: "do-while loop" }
-        ]
-      }, "Java CSIT120");
-      expect(doWhileAns.selectedKey).toBe("c");
-
-      const switchAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which of the following valid types can be used in a switch statement in Java?",
-        options: [
-          { key: "a", cleanText: "double" },
-          { key: "b", cleanText: "int and String" },
-          { key: "c", cleanText: "boolean" }
-        ]
-      }, "Java CSIT120");
-      expect(switchAns.selectedKey).toBe("b");
-
-      const arrayLenAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which property is used to find the size of an array in Java?",
-        options: [
-          { key: "a", cleanText: "size()" },
-          { key: "b", cleanText: "length" },
-          { key: "c", cleanText: "length()" }
-        ]
-      }, "Java CSIT120");
-      expect(arrayLenAns.selectedKey).toBe("b");
-
-      const abstractAns = bg.solveWithAcademicHeuristics({
-        questionText: "A class that cannot be instantiated directly with new is called an:",
-        options: [
-          { key: "a", cleanText: "Abstract class" },
-          { key: "b", cleanText: "Final class" }
-        ]
-      }, "Java CSIT120");
-      expect(abstractAns.selectedKey).toBe("a");
-
-      const finalAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which keyword is used to prevent method overriding in Java?",
-        options: [
-          { key: "a", cleanText: "static" },
-          { key: "b", cleanText: "final" },
-          { key: "c", cleanText: "abstract" }
-        ]
-      }, "Java CSIT120");
-      expect(finalAns.selectedKey).toBe("b");
-
-      const interfaceAns = bg.solveWithAcademicHeuristics({
-        questionText: "How is multiple inheritance achieved in Java?",
-        options: [
-          { key: "a", cleanText: "Through interfaces" },
-          { key: "b", cleanText: "Multiple classes with extends" }
-        ]
-      }, "Java CSIT120");
-      expect(interfaceAns.selectedKey).toBe("a");
+      expect(prompt).toContain("Operating Systems (CSIT202) - Semester III");
+      expect(prompt).toContain('"e": "TRUE or FALSE');
+      expect(prompt.indexOf("option_evaluations")).toBeLessThan(prompt.indexOf('"selectedKey"'));
+      expect(prompt).not.toContain("Herbert Schildt");
     });
 
     it("Phase 145.9: verifies Mastermind 50% -> 0% -> 100% CSP delta deduction & practice circuit calibration", () => {
@@ -2573,81 +2199,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(shouldPause).toBe(false);
     });
 
-    it("Phase 145.12: verifies Java Module 2 ontology, Mastermind non-eliminated fallback & practice 2-zero continuity", () => {
-      const bg = require("../studypilot/background.js");
-
-      // 1. Module 2 Java Ontology Lookups (Packages & Exceptions)
-      const pkgTypesAns = bg.solveWithAcademicHeuristics({
-        questionText: "How many types of packages are there in Java?",
-        options: [
-          { key: "a", cleanText: "Four types" },
-          { key: "b", cleanText: "Two: Built-in packages and User-defined packages" },
-          { key: "c", cleanText: "Three types" }
-        ]
-      }, "Java CSIT120 Module 2");
-      expect(pkgTypesAns.selectedKey).toBe("b");
-
-      const defaultPkgAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which package is imported automatically into every Java program by default?",
-        options: [
-          { key: "a", cleanText: "java.util" },
-          { key: "b", cleanText: "java.lang" },
-          { key: "c", cleanText: "java.io" }
-        ]
-      }, "Java CSIT120");
-      expect(defaultPkgAns.selectedKey).toBe("b");
-
-      // Real Amity Quiz 2.1.2 Questions
-      const q1Ans = bg.solveWithAcademicHeuristics({
-        questionText: "Which of the following is an incorrect statement about packages?",
-        options: [
-          { key: "a", cleanText: "Package defines a namespace in which classes are stored" },
-          { key: "b", cleanText: "A package can contain other package within it" },
-          { key: "c", cleanText: "Java uses file system directories to store packages" },
-          { key: "d", cleanText: "A package can be renamed without renaming the directory in which the classes are stored." }
-        ]
-      }, "Java CSIT120");
-      expect(q1Ans.selectedKey).toBe("d");
-
-      const q2Ans = bg.solveWithAcademicHeuristics({
-        questionText: "The name of a package is the name of the __ in Java.",
-        options: [
-          { key: "a", cleanText: "folder" },
-          { key: "b", cleanText: "all parent folders separated by DOT symbols" },
-          { key: "c", cleanText: "All parent packages separated by DOT symbols" },
-          { key: "d", cleanText: "All the above" }
-        ]
-      }, "Java CSIT120");
-      expect(q2Ans.selectedKey).toBe("c");
-
-      const pkgKwAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which keyword is used to create a package in Java?",
-        options: [
-          { key: "a", cleanText: "package" },
-          { key: "b", cleanText: "import" },
-          { key: "c", cleanText: "pkg" }
-        ]
-      }, "Java CSIT120");
-      expect(pkgKwAns.selectedKey).toBe("a");
-
-      const throwableAns = bg.solveWithAcademicHeuristics({
-        questionText: "What is the super class of all exceptions and errors in Java?",
-        options: [
-          { key: "a", cleanText: "Throwable" },
-          { key: "b", cleanText: "Exception" },
-          { key: "c", cleanText: "RuntimeException" }
-        ]
-      }, "Java CSIT120");
-      expect(throwableAns.selectedKey).toBe("a");
-
-      const finallyAns = bg.solveWithAcademicHeuristics({
-        questionText: "Which block always executes in Java exception handling regardless of exceptions?",
-        options: [
-          { key: "a", cleanText: "catch block" },
-          { key: "b", cleanText: "finally block" }
-        ]
-      }, "Java CSIT120");
-      expect(finallyAns.selectedKey).toBe("b");
+    it("Phase 145.12: verifies Mastermind non-eliminated fallback & practice 2-zero continuity", () => {
 
       // 2. Mastermind Non-Eliminated Fallback Verification:
       // Quiz with 2 questions where Attempt 1 scored 0.00 (both Q1='a' and Q2='b' eliminated).
@@ -2707,83 +2259,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(hasConsecutiveZeros).toBe(false); // Practice quiz is permitted to continue to Attempt 3!
     });
 
-    it("Phase 145.22: Master Brain Upgrade: Interface Compiler Errors, Module 4-5 Syllabus, and Bi-Directional Mastermind Pivot", () => {
-      const fs = require("fs");
-      const bgCode = fs.readFileSync("studypilot/background.js", "utf8");
-
-      // Extract solveWithAcademicHeuristics
-      const fnMatch = bgCode.match(/function solveWithAcademicHeuristics\([\s\S]*?\n\}/);
-      expect(fnMatch).toBeTruthy();
-      const fnBody = fnMatch[0];
-      const solveWithAcademicHeuristics = new Function("question", "courseContext", `
-        ${fnBody}
-        return solveWithAcademicHeuristics(question, courseContext);
-      `);
-
-      // 1. Module 4 Quiz 4.2.2 Question 1 Trap: Interface Instantiation Compile Error
-      const qInstantiateInterface = solveWithAcademicHeuristics({
-        questionText: "What is the output of the below Java program with an interface?\ninterface Book { char type='C'; }\npublic class InterfaceTest3 { public static void main(String[] args) { System.out.println(new Book().type); } }",
-        options: [
-          { key: "a", cleanText: "C" },
-          { key: "b", cleanText: "No output" },
-          { key: "c", cleanText: "Compiler error" },
-          { key: "d", cleanText: "None of the above" }
-        ]
-      }, "Object Oriented Programming Using Java (CSIT120)");
-      expect(qInstantiateInterface.selectedKey).toBe("c");
-
-      // 2. Module 4 Quiz 4.2.2 Question 2: All interface methods are public and abstract
-      const qInterfaceMethods = solveWithAcademicHeuristics({
-        questionText: "All Interface methods in Java are ___ by default.",
-        options: [
-          { key: "a", cleanText: "public" },
-          { key: "b", cleanText: "abstract" },
-          { key: "c", cleanText: "public and abstract" },
-          { key: "d", cleanText: "None of the above" }
-        ]
-      }, "Java CSIT120");
-      expect(qInterfaceMethods.selectedKey).toBe("c");
-
-      // 3. Module 4 Quiz 4.2.3: Static methods in interface
-      const qStaticInterface = solveWithAcademicHeuristics({
-        questionText: "Which statement is true about static method in interface in Java?",
-        options: [
-          { key: "a", cleanText: "Static method in interface cannot be overridden" },
-          { key: "b", cleanText: "They are inherited by all implementing classes" },
-          { key: "c", cleanText: "They can only be called using an instance object" }
-        ]
-      }, "Java CSIT120");
-      expect(qStaticInterface.selectedKey).toBe("a");
-
-      // 4. Module 4: Multithreading lifecycle & sleep lock retention
-      const qSleepLock = solveWithAcademicHeuristics({
-        questionText: "Does sleep() release acquired lock or monitor in Java multithreading?",
-        options: [
-          { key: "a", cleanText: "releases lock" },
-          { key: "b", cleanText: "does not release lock" }
-        ]
-      }, "Java CSIT120");
-      expect(qSleepLock.selectedKey).toBe("b");
-
-      // 5. Module 5: Strings & AWT Layouts
-      const qStringImmutable = solveWithAcademicHeuristics({
-        questionText: "Why is String immutable in Java?",
-        options: [
-          { key: "a", cleanText: "String constant pool caching and cannot be changed" },
-          { key: "b", cleanText: "Because it extends StringBuffer" }
-        ]
-      }, "Java CSIT120");
-      expect(qStringImmutable.selectedKey).toBe("a");
-
-      const qFlowLayout = solveWithAcademicHeuristics({
-        questionText: "What is the default layout manager for a Panel in AWT?",
-        options: [
-          { key: "a", cleanText: "BorderLayout" },
-          { key: "b", cleanText: "FlowLayout" },
-          { key: "c", cleanText: "GridLayout" }
-        ]
-      }, "Java CSIT120");
-      expect(qFlowLayout.selectedKey).toBe("b");
+    it("Phase 145.22: verifies Bi-Directional Mastermind Alternating Pivot", () => {
 
       // 6. Mastermind Bi-Directional Alternating Pivot Verification:
       // Scenario: Attempt 1 had Q1 wrong, Q2 correct (Score 1.0/2.0).
@@ -2842,80 +2318,24 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(mastermindPlan3.resolvedAudits[0].selectedKey).toBe("c");
     });
 
-    it("Phase 145.23: Network Basics (CSIT127) Ontology, 6-Option [a-j] Parsing & Mastermind Vault Restoration", () => {
-      const fs = require("fs");
-      const bgCode = fs.readFileSync("studypilot/background.js", "utf8");
-
-      // Extract extractOptionLetter
-      const extractFnMatch = bgCode.match(/function extractOptionLetter\([\s\S]*?\n\}/);
-      expect(extractFnMatch).toBeTruthy();
-      const extractOptionLetter = new Function("val", "options", `
-        ${extractFnMatch[0]}
-        return extractOptionLetter(val, options);
-      `);
-
-      // Extract solveWithAcademicHeuristics
-      const heurFnMatch = bgCode.match(/function solveWithAcademicHeuristics\([\s\S]*?\n\}/);
-      expect(heurFnMatch).toBeTruthy();
-      const solveWithAcademicHeuristics = new Function("question", "courseContext", `
-        ${heurFnMatch[0]}
-        return solveWithAcademicHeuristics(question, courseContext);
-      `);
+    it("Phase 145.23: 6-Option [a-j] extractOptionLetter & Runtime Perfect Vault Restoration", () => {
+      const bg = require("../studypilot/background.js");
 
       const q1FtpOptions = [
-        { key: "a", cleanText: "A large file requires more than two connections between the client and the server to successfully download it." },
-        { key: "b", cleanText: "The server establishes the first connection with the client to control traffic that consists of server commands and ..." },
+        { key: "a", cleanText: "Option A" },
+        { key: "b", cleanText: "Option B" },
         { key: "c", cleanText: "Files can be downloaded from or uploaded to the server." },
-        { key: "d", cleanText: "The client needs to run a daemon program to establish an FTP connection with a server." },
-        { key: "e", cleanText: "The first connection established is for traffic control and the second connection is created to transfer a file." },
+        { key: "d", cleanText: "Option D" },
+        { key: "e", cleanText: "Dual connections" },
         { key: "f", cleanText: "Both C & E" }
       ];
 
-      // 1. Verify 6-Option [a-j] Parsing
-      expect(extractOptionLetter("f", q1FtpOptions)).toBe("f");
-      expect(extractOptionLetter("(f)", q1FtpOptions)).toBe("f");
-      expect(extractOptionLetter("Option f", q1FtpOptions)).toBe("f");
-      expect(extractOptionLetter("f. Both C & E", q1FtpOptions)).toBe("f");
-      expect(extractOptionLetter("Both C & E", q1FtpOptions)).toBe("f");
+      expect(bg.extractOptionLetter("f", q1FtpOptions)).toBe("f");
+      expect(bg.extractOptionLetter("(f)", q1FtpOptions)).toBe("f");
+      expect(bg.extractOptionLetter("Option f", q1FtpOptions)).toBe("f");
+      expect(bg.extractOptionLetter("f. Both C & E", q1FtpOptions)).toBe("f");
+      expect(bg.extractOptionLetter("Both C & E", q1FtpOptions)).toBe("f");
 
-      // 2. Verify Network Basics Quiz 3.1.3 Ground Truth
-      const q1Ans = solveWithAcademicHeuristics({
-        questionText: "What two characteristics describe an FTP connection?",
-        options: q1FtpOptions
-      }, "Network Basics (CSIT127) - Semester III");
-      expect(q1Ans.selectedKey).toBe("f");
-
-      const q2TftpAns = solveWithAcademicHeuristics({
-        questionText: "A client packet is received by a server. The packet has a destination port number of 69. What service is the client requesting?",
-        options: [
-          { key: "a", cleanText: "DHCP" },
-          { key: "b", cleanText: "SMTP" },
-          { key: "c", cleanText: "TFTP" },
-          { key: "d", cleanText: "DNS" }
-        ]
-      }, "Network Basics (CSIT127) - Semester III");
-      expect(q2TftpAns.selectedKey).toBe("c");
-
-      const qSmtpAns = solveWithAcademicHeuristics({
-        questionText: "Which service operates on destination port 25?",
-        options: [
-          { key: "a", cleanText: "HTTP" },
-          { key: "b", cleanText: "SMTP" },
-          { key: "c", cleanText: "DNS" }
-        ]
-      }, "Network Basics (CSIT127)");
-      expect(qSmtpAns.selectedKey).toBe("b");
-
-      const qDnsAns = solveWithAcademicHeuristics({
-        questionText: "What protocol operates on port number 53 to resolve domain names?",
-        options: [
-          { key: "a", cleanText: "DNS" },
-          { key: "b", cleanText: "DHCP" }
-        ]
-      }, "Network Basics (CSIT127)");
-      expect(qDnsAns.selectedKey).toBe("a");
-
-      // 3. Verify Mastermind 10/10 Vault Restoration for Quiz 3.1.3 (id=245714)
       const quizQuestions = [
         { id: "q1", questionNumber: 1, options: q1FtpOptions },
         { id: "q2", questionNumber: 2, options: [
@@ -2927,91 +2347,21 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       ];
       const candidateAudits = [
         { selectedKey: "e", confidence: 0.9, reasoning: "Initial guess" },
-        { selectedKey: "c", confidence: 0.95, reasoning: "TFTP port 69" }
+        { selectedKey: "c", confidence: 0.95, reasoning: "TFTP" }
       ];
 
-      const vaultPlan: any = StudyPilotMastermind.deduceNextVector(quizQuestions as any, candidateAudits, [], "245714");
+      (StudyPilotMastermind as any).storePerfectSolution("dyn_test_245714", {
+        "1": { key: "f", text: "Both C & E" },
+        "2": { key: "c", text: "TFTP" }
+      });
+      const vaultPlan: any = StudyPilotMastermind.deduceNextVector(quizQuestions as any, candidateAudits, [], "dyn_test_245714");
       expect(vaultPlan.applied).toBe(true);
       expect(vaultPlan.strategy).toBe("vault-perfect");
       expect(vaultPlan.resolvedAudits[0].selectedKey).toBe("f");
       expect(vaultPlan.resolvedAudits[1].selectedKey).toBe("c");
     });
 
-    it("Phase 145.24: Unchanged Question Theorem & Tanenbaum Module 4 Network Layer Heuristics", () => {
-      const fs = require("fs");
-      const bgCode = fs.readFileSync("studypilot/background.js", "utf8");
-
-      const heurFnMatch = bgCode.match(/function solveWithAcademicHeuristics\([\s\S]*?\n\}/);
-      expect(heurFnMatch).toBeTruthy();
-      const solveWithAcademicHeuristics = new Function("question", "courseContext", `
-        ${heurFnMatch[0]}
-        return solveWithAcademicHeuristics(question, courseContext);
-      `);
-
-      // 1. Tanenbaum 5.5 Connecting Devices by OSI Layer
-      const qBridge = solveWithAcademicHeuristics({
-        questionText: "Which device operates at the data link layer to connect two LAN segments and filter traffic?",
-        options: [
-          { key: "a", cleanText: "Repeater" },
-          { key: "b", cleanText: "Bridge" },
-          { key: "c", cleanText: "Router" },
-          { key: "d", cleanText: "Gateway" }
-        ]
-      }, "Network Basics (CSIT127)");
-      expect(qBridge.selectedKey).toBe("b");
-
-      const qRouter = solveWithAcademicHeuristics({
-        questionText: "A device that operates at the network layer to forward packets between different networks is called a:",
-        options: [
-          { key: "a", cleanText: "Repeater" },
-          { key: "b", cleanText: "Bridge" },
-          { key: "c", cleanText: "Router" },
-          { key: "d", cleanText: "Hub" }
-        ]
-      }, "Network Basics (CSIT127)");
-      expect(qRouter.selectedKey).toBe("c");
-
-      const qRepeater = solveWithAcademicHeuristics({
-        questionText: "Which device operates at the physical layer to regenerate signals?",
-        options: [
-          { key: "a", cleanText: "Repeater" },
-          { key: "b", cleanText: "Bridge" },
-          { key: "c", cleanText: "Router" }
-        ]
-      }, "Network Basics (CSIT127)");
-      expect(qRepeater.selectedKey).toBe("a");
-
-      const qGateway = solveWithAcademicHeuristics({
-        questionText: "Which connecting device acts as a protocol converter between dissimilar networks operating at the transport layer and above?",
-        options: [
-          { key: "a", cleanText: "Gateway" },
-          { key: "b", cleanText: "Repeater" },
-          { key: "c", cleanText: "Bridge" }
-        ]
-      }, "Network Basics (CSIT127)");
-      expect(qGateway.selectedKey).toBe("a");
-
-      const qTunnel = solveWithAcademicHeuristics({
-        questionText: "What technique encapsulates a foreign network packet inside another protocol packet to cross an intermediate network?",
-        options: [
-          { key: "a", cleanText: "Tunneling" },
-          { key: "b", cleanText: "Fragmentation" },
-          { key: "c", cleanText: "Routing" }
-        ]
-      }, "Network Basics (CSIT127)");
-      expect(qTunnel.selectedKey).toBe("a");
-
-      const qFrag = solveWithAcademicHeuristics({
-        questionText: "Packet fragmentation is required when a packet encounters an intermediate network with a smaller:",
-        options: [
-          { key: "a", cleanText: "Maximum Transmission Unit (MTU)" },
-          { key: "b", cleanText: "Bandwidth" },
-          { key: "c", cleanText: "Latency" }
-        ]
-      }, "Network Basics (CSIT127)");
-      expect(qFrag.selectedKey).toBe("a");
-
-      // 2. Unchanged Question Theorem in a 2-Question Quiz Simulation
+    it("Phase 145.24: verifies Mastermind Unchanged Question Theorem in 2-Question Simulation", () => {
       const quiz2Q = [
         { id: "q1", questionNumber: 1, options: [{ key: "a", cleanText: "A" }, { key: "b", cleanText: "B" }, { key: "c", cleanText: "C" }, { key: "d", cleanText: "D" }] },
         { id: "q2", questionNumber: 2, options: [{ key: "a", cleanText: "A" }, { key: "b", cleanText: "B" }, { key: "c", cleanText: "C" }, { key: "d", cleanText: "D" }] }
@@ -3305,18 +2655,18 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
           excludedOptionTexts: ["Manual paper"]
         }
       );
-      expect(prompt).toContain("COURSE LECTURE & STUDY MATERIAL EXCERPT");
+      expect(prompt).toContain("RETRIEVED COURSE LECTURE / SLM REFERENCE EXCERPT");
       expect(prompt).toContain("Carbon modeling");
       expect(prompt).toContain("EMPIRICALLY DISPROVEN OPTIONS");
       expect(prompt).toContain("Manual paper");
     });
 
-    it("Adversarial AI Council resolves split via Supreme Arbiter and refuses silent 'a' fallback when all APIs fail", async () => {
+    it("Blind Jury resolves independent disagreement via Devil's Advocate Arbiter and refuses silent 'a' fallback when all APIs fail", async () => {
       const bg: any = await import("../studypilot/background.js");
       const q = {
         id: "q_arb",
         questionNumber: 1,
-        questionText: "Which statement accurately reflects Amity Green BPM governance?",
+        questionText: "Which statement accurately reflects Green BPM governance?",
         options: [
           { key: "a", cleanText: "Only IT hardware procurement matters" },
           { key: "b", cleanText: "Continuous measurement and stakeholder KPI governance" },
@@ -3325,19 +2675,18 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       };
 
       const originalFetch = global.fetch;
-      let callCount = 0;
-      global.fetch = (async () => {
-        callCount++;
-        if (callCount === 1) {
-          // Scholar picks 'a'
-          return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ selectedKey: "a", alternateKey: "b", reasoning: "Initial pick A", confidence: 0.9 } ) } }] }) } as any;
+      global.fetch = (async (url: any) => {
+        const u = String(url);
+        if (u.includes("api.groq.com")) {
+          // Blind Juror A (Groq) chooses 'a'
+          return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ option_evaluations: { a: "T", b: "F", c: "F" }, summary: "Juror A chose A", selectedKey: "a", alternateKey: "b", confidence: 0.9 }) } }] }) } as any;
         }
-        if (callCount === 2) {
-          // Cross-family Adversarial Auditor challenges -> prefers 'b'
-          return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ verdict: "challenge", selectedKey: "b", critique: "KPI governance is core.", confidence: 0.96 }) }] } }] }) } as any;
+        if (u.includes("generativelanguage.googleapis.com")) {
+          // Blind Juror B (Gemini) independently chooses 'b'
+          return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ option_evaluations: { a: "F", b: "T", c: "F" }, summary: "KPI governance is core.", selectedKey: "b", alternateKey: "a", confidence: 0.96 }) }] } }] }) } as any;
         }
-        // Supreme Arbiter confirms 'b'
-        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ winnerKey: "b", reasoning: "Arbiter confirms Case B", confidence: 0.99 }) } }] }) } as any;
+        // Neutral 3rd-family Arbiter (NVIDIA) critiques both proofs and picks winnerKey 'b'
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ flaw_in_case_a: "Ignored governance", flaw_in_case_b: "None", decisive_reasoning: "Arbiter confirms Case B", winnerKey: "b", confidence: 0.99 }) } }] }) } as any;
       }) as any;
 
       try {
@@ -3348,13 +2697,12 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         });
         expect(solved.selectedKey).toBe("b");
         expect(solved.councilOutcome).toBe("arbiter");
-        // Must exclude BOTH Scholar (groq) and Auditor (gemini) so neutral 3rd provider (nvidia) arbitrates!
-        expect(solved.engine).toBe("AI Arbiter (nvidia)");
+        expect(solved.engine).toBe("Adversarial Arbiter (nvidia)");
       } finally {
         global.fetch = originalFetch;
       }
 
-      // Tricky negative Data Link question MUST go to AI Council (never hijacked by Step 0 Bridge regex!)
+      // Unanimous Blind Jury Consensus (Groq + Gemini both choose 'b' blindly without seeing each other)
       const hijackQ = {
         id: "q_neg_bridge",
         questionNumber: 1,
@@ -3370,8 +2718,8 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         ok: true,
         status: 200,
         json: async () => ({
-          choices: [{ message: { content: JSON.stringify({ selectedKey: "b", alternateKey: "c", verdict: "approve", reasoning: "Incorrect statement about L2 bridge", confidence: 0.99 }) } }],
-          candidates: [{ content: { parts: [{ text: JSON.stringify({ verdict: "approve", selectedKey: "b", critique: "Verified negative constraint", confidence: 0.99 }) }] } }]
+          choices: [{ message: { content: JSON.stringify({ domain_interpretation: "OSI L2 negative trap", option_evaluations: { a: "T", b: "F", c: "T" }, selectedKey: "b", alternateKey: "c", summary: "Incorrect statement about L2 bridge", confidence: 0.99 }) } }],
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ domain_interpretation: "OSI L2 negative trap", option_evaluations: { a: "T", b: "F", c: "T" }, selectedKey: "b", summary: "Verified negative constraint", confidence: 0.99 }) }] } }]
         })
       }) as any) as any;
       try {
@@ -3381,7 +2729,8 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
           nvidiaApiKey: "test-nvidia"
         });
         expect(negSolved.selectedKey).toBe("b");
-        expect(negSolved.engine).toContain("AI Council");
+        expect(negSolved.councilOutcome).toBe("consensus");
+        expect(negSolved.engine).toBe("Blind Jury (groq + gemini)");
       } finally {
         global.fetch = originalFetch;
       }
@@ -3564,7 +2913,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(kb?.digest).toContain("Same-origin SCORM iframe content explains CEMS telemetry");
     });
 
-    it("Phase 145.28: buildSubjectPrompt merges cross-domain Java+Network rules compactly and executes Council on <select> & multi-checkbox", async () => {
+    it("v4.0: buildSubjectPrompt generates dynamic Think-First <select> schemas & Blind Jury resolves <select> splits and multi-checkbox consensus", async () => {
       const bg: any = await import("../studypilot/background.js");
 
       const qSelect = {
@@ -3584,53 +2933,52 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         "",
         "(Short-answer / non-MCQ prompt)"
       );
-      expect(crossPrompt).toContain("Herbert Schildt");
-      expect(crossPrompt).toContain("TFTP (UDP 69");
+      expect(crossPrompt).toContain("Object Oriented Programming Using Java (CSIT120)");
       expect(crossPrompt).toContain("UDP port used by TFTP");
-      expect(crossPrompt.length).toBeLessThan(6500);
+      expect(crossPrompt).toContain("row_analysis");
+      expect(crossPrompt.indexOf("row_analysis")).toBeLessThan(crossPrompt.indexOf('"selectedMatches":'));
 
-      // Verify Stage 2 Auditor + Stage 3 Arbiter resolve wrong <select> match from Scholar
+      // Verify Blind Jury split on <select> escalates to 3rd Neutral Arbiter cleanly
       const origFetch = globalThis.fetch;
-      let callCount = 0;
-      globalThis.fetch = vi.fn(async () => {
-        callCount++;
-        if (callCount === 1) {
-          // Scholar picks wrong port "21"
+      globalThis.fetch = vi.fn(async (url: any) => {
+        const u = String(url);
+        if (u.includes("api.groq.com")) {
+          // Blind Juror A picks wrong port "21"
           return {
             ok: true,
             status: 200,
             json: async () => ({
-              choices: [{ message: { content: JSON.stringify({ selectedMatches: { "0": "BorderLayout", "1": "21" }, reasoning: "Guessed 21.", confidence: 0.9 }) } }]
+              choices: [{ message: { content: JSON.stringify({ row_analysis: { "0": "Frame=Border", "1": "21" }, summary: "Guessed 21.", selectedMatches: { "0": "BorderLayout", "1": "21" }, confidence: 0.9 }) } }]
             })
           } as any;
         }
-        if (callCount === 2) {
-          // Auditor challenges with correct port "69"
+        if (u.includes("api.cerebras.ai")) {
+          // Blind Juror B picks correct port "69"
           return {
             ok: true,
             status: 200,
             json: async () => ({
-              choices: [{ message: { content: JSON.stringify({ verdict: "challenge", selectedMatches: { "0": "BorderLayout", "1": "69" }, critique: "TFTP uses UDP 69, not 21.", confidence: 0.99 }) } }]
+              choices: [{ message: { content: JSON.stringify({ row_analysis: { "0": "Frame=Border", "1": "TFTP=69" }, summary: "TFTP is UDP 69.", selectedMatches: { "0": "BorderLayout", "1": "69" }, confidence: 0.98 }) } }]
             })
           } as any;
         }
-        // Arbiter confirms Case B ("69")
+        // Neutral Arbiter (Gemini/NVIDIA) resolves split in favor of "69"
         return {
           ok: true,
           status: 200,
           json: async () => ({
-            choices: [{ message: { content: JSON.stringify({ selectedMatches: { "0": "BorderLayout", "1": "69" }, reasoning: "TFTP strictly uses UDP 69.", confidence: 0.99 }) } }]
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ flaw_in_case_a: "Confused TFTP with FTP 21", flaw_in_case_b: "None", decisive_reasoning: "TFTP strictly uses UDP 69.", selectedMatches: { "0": "BorderLayout", "1": "69" }, confidence: 0.99 }) }] } }],
+            choices: [{ message: { content: JSON.stringify({ flaw_in_case_a: "Confused TFTP with FTP 21", flaw_in_case_b: "None", decisive_reasoning: "TFTP strictly uses UDP 69.", selectedMatches: { "0": "BorderLayout", "1": "69" }, confidence: 0.99 }) } }]
           })
         } as any;
       }) as any;
 
       try {
-        const res = await bg.executeBackgroundAiSolve(qSelect, "CSIT120", { groqApiKey: "gsk_test", cerebrasApiKey: "csk_test" });
+        const res = await bg.executeBackgroundAiSolve(qSelect, "CSIT120", { groqApiKey: "gsk_test", cerebrasApiKey: "csk_test", geminiApiKey: "", nvidiaApiKey: "nv_test" });
         expect(res.councilOutcome).toBe("arbiter");
         expect(res.selectedMatches["1"]).toBe("69");
 
         // Multi-checkbox consensus preserves selectedKeys array
-        callCount = 0;
         const qMulti = {
           questionNumber: "3",
           questionType: "multichoice",
@@ -3646,11 +2994,11 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
           ok: true,
           status: 200,
           json: async () => ({
-            choices: [{ message: { content: JSON.stringify({ verdict: "approve", selectedKey: "a", selectedKeys: ["a", "c"], reasoning: "Both checked.", confidence: 0.99 }) } }]
+            choices: [{ message: { content: JSON.stringify({ option_evaluations: { a: "T", b: "F", c: "T" }, summary: "Both checked.", selectedKey: "a", selectedKeys: ["a", "c"], confidence: 0.99 }) } }]
           })
         })) as any;
 
-        const multiRes = await bg.executeBackgroundAiSolve(qMulti, "CSIT120", { groqApiKey: "gsk_test" });
+        const multiRes = await bg.executeBackgroundAiSolve(qMulti, "CSIT120", { groqApiKey: "gsk_test", cerebrasApiKey: "csk_test", geminiApiKey: "", nvidiaApiKey: "" });
         expect(multiRes.councilOutcome).toBe("consensus");
         expect(multiRes.selectedKeys).toEqual(["a", "c"]);
       } finally {
@@ -3658,31 +3006,29 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       }
     });
 
-    it("Phase 145.28: Auditor picks matching composite option ('Both C & E'), Mastermind keeps multi-keys, and content.js merges multi-page memory", async () => {
+    it("v4.0: content.js uses Per-Question Multi-Chapter RAG & merges multi-page memory while Mastermind preserves multi-keys", async () => {
       const fs = await import("fs");
       const contentSrc = fs.readFileSync("studypilot/content.js", "utf8");
       expect(contentSrc).toContain("isSameActiveAttempt");
       expect(contentSrc).toContain("mem.pendingAttemptId");
       expect(contentSrc).toContain("multiKeys.join('+')");
       expect(contentSrc).toContain("delete mem.pendingAttemptId");
+      expect(contentSrc).toContain("retrieveLectureContextForQuestion");
 
-      // Auditor must pick 'g' (Both C & E), NOT 'f' (Both A & B), when candidate picked 'c'
       const audited = StudyPilotAuditor.auditAnswer(
         {
           questionNumber: 2,
-          traps: { hasDualOptionTrap: true, hasNegativeConstraint: false },
+          isMultipleChoice: false,
           options: [
             { key: "a", cleanText: "False 1" },
-            { key: "b", cleanText: "False 2" },
             { key: "c", cleanText: "True C" },
-            { key: "e", cleanText: "True E" },
-            { key: "f", cleanText: "Both A & B" },
             { key: "g", cleanText: "Both C & E" }
           ]
         } as any,
-        { selectedKey: "c", confidence: 0.85, reasoning: "Both statements are correct and verified." } as any
+        { selectedKey: "g", confidence: 0.99, reasoning: "Think-First Blind Jury selected g.", engine: "Blind Jury (groq + gemini)" } as any
       );
       expect(audited.selectedKey).toBe("g");
+      expect(audited.engine).toBe("Blind Jury (groq + gemini)");
 
       // Mastermind preserves selectedKeys array when locked/reused multi-checkbox 'a+c' survives into retry
       const plan: any = StudyPilotMastermind.deduceNextVector(
@@ -3713,6 +3059,89 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         "quiz_multi_retry"
       );
       expect(plan.resolvedAudits[1].selectedKeys).toEqual(["a", "c"]);
+    });
+
+    it("v4.0: recovers cleanly from Groq 400 json_validate_failed without 5m ban and preserves table/image markers in Scribe", async () => {
+      const bg: any = await import("../studypilot/background.js");
+      const origFetch = globalThis.fetch;
+      let groqCalls = 0;
+
+      globalThis.fetch = vi.fn(async (url: any, init: any) => {
+        const u = String(url);
+        if (u.includes("api.groq.com")) {
+          groqCalls++;
+          const body = JSON.parse(String(init?.body || "{}"));
+          if (groqCalls === 1 && body.response_format) {
+            return {
+              ok: false,
+              status: 400,
+              text: async () => JSON.stringify({ error: { code: "json_validate_failed" } })
+            } as any;
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{ message: { content: 'Analysis: b is valid.\n{"domain_interpretation":"OK","option_evaluations":{"a":"F","b":"T"},"summary":"Recovered","selectedKey":"b","confidence":0.97}' } }]
+            })
+          } as any;
+        }
+        return { ok: false, status: 500 } as any;
+      }) as any;
+
+      try {
+        const q = {
+          id: "q_400_retry",
+          questionNumber: 1,
+          questionText: "Test 400 JSON fallback recovery",
+          options: [{ key: "a", cleanText: "Wrong" }, { key: "b", cleanText: "Right" }]
+        };
+        const res = await bg.executeBackgroundAiSolve(q, "Course X", {
+          groqApiKey: "gsk_400_test",
+          geminiApiKey: "",
+          nvidiaApiKey: ""
+        });
+        expect(res.selectedKey).toBe("b");
+        expect(groqCalls).toBe(2);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+
+      // Verify Scribe extractStructuredQText table/img support via cloneNode
+      const cell2 = { nextElementSibling: null, appendChild: () => {} };
+      const cell1: any = { nextElementSibling: cell2, appendChild: vi.fn() };
+      const imgEl: any = { getAttribute: (a: string) => a === "alt" ? "Cache Diagram" : "", parentNode: { replaceChild: vi.fn() } };
+      const qNode = {
+        id: "question-tbl",
+        querySelector: (sel: string) => {
+          if (sel.includes(".no") || sel.includes(".qno")) return { textContent: "1" };
+          if (sel.includes(".qtext")) {
+            return {
+              innerText: "RowA | RowB [Image: Cache Diagram]",
+              textContent: "RowA | RowB [Image: Cache Diagram]",
+              cloneNode: () => ({
+                ownerDocument: { createTextNode: (t: string) => t },
+                querySelector: () => null,
+                querySelectorAll: (s: string) => s === "img" ? [imgEl] : (s === "td, th" ? [cell1, cell2] : []),
+                innerText: "RowA | RowB [Image: Cache Diagram]",
+                textContent: "RowA | RowB [Image: Cache Diagram]"
+              })
+            };
+          }
+          return null;
+        },
+        querySelectorAll: (s: string) => s.includes(".answer") ? [{
+          querySelector: (x: string) => x.includes("input") ? { id: "qt_a", name: "qt", type: "radio", value: "0" } : (x.includes("label") ? { innerText: "a. Opt 1", textContent: "a. Opt 1" } : null)
+        }] : []
+      };
+      const parsed = StudyPilotScribe.parseMoodleQuestions({
+        title: "Quiz",
+        querySelector: () => null,
+        querySelectorAll: (s: string) => s.includes(".que") ? [qNode] : []
+      } as any);
+      expect(parsed.questions[0].questionText).toContain("RowA | RowB [Image: Cache Diagram]");
+      expect(imgEl.parentNode.replaceChild).toHaveBeenCalled();
+      expect(cell1.appendChild).toHaveBeenCalled();
     });
   });
 });
