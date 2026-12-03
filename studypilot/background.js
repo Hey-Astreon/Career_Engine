@@ -610,6 +610,9 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
     diagnostics.push(`${provider}/${modelName}:err(${err.message || 'timeout'})`);
     if (err && (err.name === 'AbortError' || /abort|timeout/i.test(err.message || ''))) {
       modelCooldowns.set(`${provider}:${modelName}`, Date.now() + 45000);
+      if (provider === 'nvidia') {
+        nvidiaQuotaExhaustedUntil = Date.now() + 90000;
+      }
     }
     console.warn(`[StudyPilot Background] ${provider} (${modelName}) error: ${err.message}`);
   }
@@ -664,13 +667,21 @@ async function solveViaSlot(slot, systemPrompt, userPrompt, question, diagnostic
 async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagnostics, excludeList = [], deadlineTs = Date.now() + 28000, question = null, excludedTexts = []) {
   const exclusions = Array.isArray(excludeList) ? excludeList.filter(Boolean) : (excludeList ? [excludeList] : []);
   const excludedProviders = new Set(exclusions.map(e => typeof e === 'string' ? e : e.provider).filter(Boolean));
+  const excludedFamilies = new Set(Array.from(excludedProviders).map(p => getModelFamily(p)));
   const excludedModelPairs = new Set(
     exclusions.filter(e => typeof e === 'object' && e.provider && e.modelName).map(e => `${e.provider}:${e.modelName}`)
   );
 
-  const ordered = excludedProviders.size > 0
-    ? [...slots.filter(s => !excludedProviders.has(s.provider)), ...slots.filter(s => excludedProviders.has(s.provider))]
-    : slots;
+  let ordered = slots;
+  if (excludedProviders.size > 0) {
+    // Tier 1: True cross-family Frontier providers (never promote gemini-lite ahead of Frontier judges!)
+    const tier1CrossFamilyFrontier = slots.filter(s => s.provider !== 'gemini-lite' && !excludedFamilies.has(getModelFamily(s.provider)));
+    // Tier 2: Non-lite Frontier models from existing families (specific juror model still excluded via excludedModelPairs)
+    const tier2OtherFrontier = slots.filter(s => s.provider !== 'gemini-lite' && excludedFamilies.has(getModelFamily(s.provider)));
+    // Tier 3: Lightweight lite fallback ONLY when all Frontier judges failed/timed out
+    const tier3Lite = slots.filter(s => s.provider === 'gemini-lite');
+    ordered = [...tier1CrossFamilyFrontier, ...tier2OtherFrontier, ...tier3Lite];
+  }
 
   for (const slot of ordered) {
     for (const modelName of slot.models) {
@@ -778,7 +789,8 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     for (let sIdx = 2; sIdx < slots.length; sIdx++) {
       const candidateSlot = slots[sIdx];
       if (!candidateSlot || getModelFamily(candidateSlot.provider) === existingFamily) continue;
-      const hit = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, 2);
+      const cap = candidateSlot.provider === 'nvidia' ? 1 : 2;
+      const hit = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, cap);
       if (hit) return hit;
     }
     // Pass 2: if every cross-family slot failed/timed out, allow distinct model tier (e.g. gemini-lite)

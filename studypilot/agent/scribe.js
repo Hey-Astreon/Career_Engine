@@ -531,7 +531,7 @@
     const seenAttemptNumbers = new Set();
 
     rows.forEach((tr) => {
-      const text = (tr.innerText || tr.textContent || '').trim();
+      const text = stripPassThreshold(tr.innerText || tr.textContent || '');
       if (!/attempt\s*\d+/i.test(text)) return;
 
       const marksMatch = text.match(/marks?[^:\d]*:\s*([0-9\.]+)\s*(?:\/|\s*out of\s*)\s*([0-9\.]+)/i) ||
@@ -572,8 +572,13 @@
         return matchingAttemptNums.size === 1;
       });
 
-      candidateDivs.forEach((div) => {
-        const txt = div.innerText || div.textContent || '';
+      // Keep strictly innermost card containers so outer #region-main wrappers containing "Highest grade" / "Grade to pass" never eclipse the attempt card
+      const innermostDivs = candidateDivs.filter(el =>
+        !candidateDivs.some(other => other !== el && typeof el.contains === 'function' && el.contains(other))
+      );
+
+      innermostDivs.forEach((div) => {
+        const txt = stripPassThreshold(div.innerText || div.textContent || '');
         const attemptMatch = txt.match(/attempt\s*([0-9]+)/i);
         const attemptNum = attemptMatch ? parseInt(attemptMatch[1], 10) : attempts.length + 1;
         if (seenAttemptNumbers.has(attemptNum)) return;

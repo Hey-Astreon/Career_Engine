@@ -103,7 +103,7 @@
   function getModuleLectureTargets(curriculumPlanObj, currentUrl = '', Scribe = null, doc = document) {
     const items = (curriculumPlanObj && Array.isArray(curriculumPlanObj.items)) ? curriculumPlanObj.items : [];
     if (items.length === 0) return [];
-    const ASSESSMENT_BREAK_REGEX = /\b(?:\d+(?:st|nd|rd|th)?\s+)?module\s+assessment\b|\bgraded\s+assessment\b|\bend\s+term\s+assessment\b/i;
+    const ASSESSMENT_BREAK_REGEX = /\b(?:\d+(?:st|nd|rd|th)?[\s\-]+)?module[\s\-]+assessment\b|\bgraded[\s\-]+assessment\b|\bend[\s\-]+term[\s\-]+assessment\b/i;
 
     const anchorIdx = resolveCurrentQuizSidebarIndex(items, currentUrl, doc);
     const lectureItems = [];
@@ -405,6 +405,20 @@
         const str = JSON.stringify(mem);
         try { localStorage.setItem(`sp_v2_quiz_memory_${quizId}`, str); } catch (e) {}
         try { sessionStorage.setItem(`sp_v2_quiz_memory_${quizId}`, str); } catch (e) {}
+      } else if (mem.attempts && mem.attempts.length > 0 && actualAttemptGrade && typeof actualAttemptGrade.score === 'number' && actualAttemptGrade.total > 0) {
+        // Self-heal stale/mis-extracted prior score (e.g. if earlier DOM parser picked "Grade to pass: 15.00" instead of card score 28.00)
+        const targetAttemptNum = lastAttempt && lastAttempt.attemptNumber ? lastAttempt.attemptNumber : mem.attempts.length;
+        const canHealFromHighest = typeof totalMoodleAttempts !== 'number' || totalMoodleAttempts <= 1 || Boolean(lastAttempt && typeof lastAttempt.score === 'number');
+        const targetRec = mem.attempts.find(a => a && a.attemptIndex === targetAttemptNum) || mem.attempts[mem.attempts.length - 1];
+        if (canHealFromHighest && targetRec && (Math.abs((targetRec.score || 0) - actualAttemptGrade.score) > 0.01 || Math.abs((targetRec.total || 0) - actualAttemptGrade.total) > 0.01)) {
+          targetRec.score = actualAttemptGrade.score;
+          targetRec.total = actualAttemptGrade.total;
+          targetRec.percentage = actualAttemptGrade.percentage;
+          targetRec.gradeText = actualAttemptGrade.gradeText || (gradeInfo ? gradeInfo.gradeText : '');
+          const healedStr = JSON.stringify(mem);
+          try { localStorage.setItem(`sp_v2_quiz_memory_${quizId}`, healedStr); } catch (e) {}
+          try { sessionStorage.setItem(`sp_v2_quiz_memory_${quizId}`, healedStr); } catch (e) {}
+        }
       }
       if (gradeInfo && gradeInfo.hasGrade) {
         // Mastermind 10/10 Knowledge Vault Synchronization: persist cracked 100% solutions (with text when available!)

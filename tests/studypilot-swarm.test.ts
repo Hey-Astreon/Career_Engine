@@ -3144,28 +3144,31 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(cell1.appendChild).toHaveBeenCalled();
     });
 
-    it("v4.5: accurately counts AMIGO Bootstrap attempt cards in Inspector & Scribe without nested-div duplication", () => {
+    it("v4.5: accurately counts AMIGO Bootstrap attempt cards in Inspector & Scribe without nested-div duplication or Grade-to-pass poisoning", () => {
       const cardHeader1 = { tagName: "DIV", innerText: "Attempt 1", textContent: "Attempt 1", closest: () => null };
-      const cardHeader2 = { tagName: "DIV", innerText: "Attempt 2", textContent: "Attempt 2", closest: () => null };
-      const outerWrapper = {
-        tagName: "DIV",
-        innerText: "Attempt 1 Grade 28.00 out of 30.00 Attempt 2 Grade 29.00 out of 30.00",
-        textContent: "Attempt 1 Grade 28.00 out of 30.00 Attempt 2 Grade 29.00 out of 30.00",
-        closest: () => null,
-        querySelectorAll: (sel: string) => sel.includes(".card-header") ? [cardHeader1, cardHeader2] : []
-      };
-      const card1 = {
+      const card1: any = {
         tagName: "DIV",
         innerText: "Attempt 1 Status Finished Grade 28.00 out of 30.00 (93.33%)",
         textContent: "Attempt 1 Status Finished Grade 28.00 out of 30.00 (93.33%)",
         closest: () => null,
+        contains: (other: any) => other === nestedInsideCard1,
         querySelectorAll: (sel: string) => sel.includes(".card-header") ? [cardHeader1] : []
       };
-      const nestedInsideCard1 = {
+      const nestedInsideCard1: any = {
         tagName: "DIV",
         innerText: "Attempt 1 Status Finished Grade 28.00 out of 30.00",
         textContent: "Attempt 1 Status Finished Grade 28.00 out of 30.00",
         closest: () => null,
+        contains: () => false,
+        querySelectorAll: (sel: string) => sel.includes(".card-header") ? [cardHeader1] : []
+      };
+      // Simulate real #region-main containing ONLY 1 Attempt card PLUS "Grade to pass: 15.00 out of 30.00" BEFORE Attempt 1!
+      const regionMainWrapper: any = {
+        tagName: "DIV",
+        innerText: "Attempts allowed: 3\nGrade to pass: 15.00 out of 30.00\nHighest grade: 28.00 / 30.00\nAttempt 1 Status Finished Grade 28.00 out of 30.00",
+        textContent: "Attempts allowed: 3\nGrade to pass: 15.00 out of 30.00\nHighest grade: 28.00 / 30.00\nAttempt 1 Status Finished Grade 28.00 out of 30.00",
+        closest: () => null,
+        contains: (other: any) => other === card1 || other === nestedInsideCard1,
         querySelectorAll: (sel: string) => sel.includes(".card-header") ? [cardHeader1] : []
       };
 
@@ -3184,7 +3187,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
             return [{ innerText: "Attempts allowed: 3 Grade to pass: 15.00 out of 30.00" }];
           }
           if (sel.includes(".card")) {
-            return [outerWrapper, card1, nestedInsideCard1];
+            return [regionMainWrapper, card1, nestedInsideCard1];
           }
           return [];
         }
@@ -3341,6 +3344,36 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
           config: { geminiApiKey: "gem_t", groqApiKey: "", nvidiaApiKey: "" }
         });
         expect(adjKeep.action).toBe("keep_prior");
+
+        // 4. Verify Arbiter NEVER promotes gemini-lite ahead of unused Frontier models when NVIDIA fails after Groq+Gemini split!
+        const hitUrls: string[] = [];
+        globalThis.fetch = vi.fn(async (url: any) => {
+          const u = String(url);
+          hitUrls.push(u);
+          if (u.includes("groq.com") && u.includes("chat")) {
+            // Alternate Groq response vs Gemini response to force arbiter!
+            const isArbiter = hitUrls.filter(x => x.includes("groq.com")).length > 1;
+            const payload = isArbiter
+              ? JSON.stringify({ flaw_in_case_a: "None", flaw_in_case_b: "Lite missed error", decisive_reasoning: "Frontier arbiter chose b", winnerKey: "b", confidence: 0.99 })
+              : JSON.stringify({ option_evaluations: { a: "T", b: "F" }, selectedKey: "a", confidence: 0.9 });
+            return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: payload } }] }) } as any;
+          }
+          if (u.includes("gemini-2.5-flash")) {
+            const payload = JSON.stringify({ option_evaluations: { a: "F", b: "T" }, selectedKey: "b", confidence: 0.95 });
+            return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: payload }] } }] }) } as any;
+          }
+          if (u.includes("gemini-flash-lite-latest")) {
+            throw new Error("BUG: Arbiter called gemini-flash-lite-latest ahead of unused Frontier models!");
+          }
+          if (u.includes("gemini-3-flash-preview")) {
+            const payload = JSON.stringify({ flaw_in_case_a: "Missed error", flaw_in_case_b: "None", decisive_reasoning: "Frontier Gemini 3 chose b", winnerKey: "b", confidence: 0.99 });
+            return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: payload }] } }] }) } as any;
+          }
+          return { ok: false, status: 500 } as any;
+        }) as any;
+        const arbRes = await bg.executeBackgroundAiSolve(q, "Course X", { groqApiKey: "gsk_arb", geminiApiKey: "gem_arb", nvidiaApiKey: "nv_down" });
+        expect(arbRes.selectedKey).toBe("b");
+        expect(arbRes.engine).not.toContain("gemini-lite");
 
         const probePayload = JSON.stringify({ lecture_grounding: "Lecture directly specifies B.", trap_check: "Negative qualifier violated", contradiction_proof: "A contradicts Section 3.1.4.", contradicted: true, confidence: 0.96, alternateKey: "b" });
         globalThis.fetch = vi.fn(async () => ({
