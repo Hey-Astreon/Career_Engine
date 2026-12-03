@@ -112,14 +112,14 @@
         const it = items[i];
         if (!it || !it.href) continue;
         if (it.isQuiz && ASSESSMENT_BREAK_REGEX.test(it.title || '')) break;
-        if (it.isLecture || it.href.includes('/mod/page/') || it.href.includes('/mod/lesson/')) {
+        if (it.isLecture || it.href.includes('/mod/page/') || it.href.includes('/mod/lesson/') || it.href.includes('/mod/book/')) {
           lectureItems.unshift(it);
         }
       }
     } else {
       for (let i = 0; i < items.length && lectureItems.length < 24; i++) {
         const it = items[i];
-        if (it && it.href && (it.isLecture || it.href.includes('/mod/page/') || it.href.includes('/mod/lesson/'))) {
+        if (it && it.href && (it.isLecture || it.href.includes('/mod/page/') || it.href.includes('/mod/lesson/') || it.href.includes('/mod/book/'))) {
           lectureItems.push(it);
         }
       }
@@ -188,7 +188,10 @@
             let html = '';
             try {
               const resp = await fetch(targetUrl.href, { credentials: 'include', signal: ctrl ? ctrl.signal : undefined });
-              if (resp && resp.ok) html = await resp.text();
+              const ctype = (resp && resp.headers && typeof resp.headers.get === 'function') ? String(resp.headers.get('content-type') || '') : '';
+              if (resp && resp.ok && (!ctype || /html|text\/plain|xhtml|xml/i.test(ctype))) {
+                html = await resp.text();
+              }
             } finally {
               if (timer) clearTimeout(timer);
             }
@@ -197,7 +200,7 @@
             const parsedDoc = parser.parseFromString(html, 'text/html');
             let digestRec = Scribe.extractLectureDigest(parsedDoc);
 
-            // If lecture hosts SLM inside a same-origin iframe, fetch and merge embedded frame text cleanly
+            // If lecture hosts SLM inside a same-origin iframe/object, fetch and merge embedded frame text cleanly
             if ((!digestRec || !digestRec.digest || digestRec.digest.length < 180) && typeof Scribe.extractSameOriginIframeUrls === 'function') {
               const iframeUrls = Scribe.extractSameOriginIframeUrls(parsedDoc, targetUrl.href).slice(0, 2);
               const extraDocs = [];
@@ -205,7 +208,8 @@
                 if (Date.now() >= deadlineTs) break;
                 try {
                   const fResp = await fetch(fUrl, { credentials: 'include' });
-                  if (fResp && fResp.ok) {
+                  const fType = (fResp && fResp.headers && typeof fResp.headers.get === 'function') ? String(fResp.headers.get('content-type') || '') : '';
+                  if (fResp && fResp.ok && (!fType || /html|text\/plain|xhtml|xml/i.test(fType))) {
                     const fHtml = await fResp.text();
                     if (fHtml) extraDocs.push(parser.parseFromString(fHtml, 'text/html'));
                   }
@@ -217,7 +221,12 @@
             }
 
             if (digestRec && digestRec.digest) {
-              if (!digestRec.courseKey) digestRec.courseKey = Scribe.getCourseStorageKey(courseCtx);
+              const parentCourseKey = Scribe.getCourseStorageKey(courseCtx);
+              if (parentCourseKey && parentCourseKey !== 'sp_course_kb_default') {
+                digestRec.courseKey = parentCourseKey;
+              } else if (!digestRec.courseKey) {
+                digestRec.courseKey = parentCourseKey;
+              }
               if (!digestRec.sectionCode && item.entryId && /^\d+\.\d+/.test(item.entryId)) {
                 digestRec.sectionCode = item.entryId;
               }

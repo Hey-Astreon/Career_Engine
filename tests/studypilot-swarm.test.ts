@@ -3501,7 +3501,21 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       const contentSrc = fs.readFileSync("studypilot/content.js", "utf8");
       expect(hudSrc).toContain("this.escapeHtml(log.selectedKey)");
       expect(hudSrc).toContain("this.escapeHtml(log.engine");
+      expect(hudSrc).toContain("(res && typeof res.sp_auto_submit !== 'undefined') ? res.sp_auto_submit === true : true");
       expect(contentSrc).toContain("const buildSelectionRecord =");
+
+      // Scribe supports /mod/book/ pages, <object data> HTML frames, and skips binary .pdf embeds
+      expect(StudyPilotScribe.detectPageMode({} as any, "https://amigo.amityonline.com/mod/book/view.php?id=501")).toBe("lecture-page");
+      const frameUrls = StudyPilotScribe.extractSameOriginIframeUrls({
+        querySelectorAll: () => [],
+        querySelector: () => ({
+          querySelectorAll: () => [
+            { getAttribute: (k: string) => k === "data" ? "/slm/book_frame.html" : null },
+            { getAttribute: (k: string) => k === "src" ? "/files/slides.pdf" : null }
+          ]
+        })
+      } as any, "https://amigo.amityonline.com/mod/book/view.php?id=501");
+      expect(frameUrls).toEqual(["https://amigo.amityonline.com/slm/book_frame.html"]);
     });
   });
 });

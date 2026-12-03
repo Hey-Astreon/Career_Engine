@@ -6,7 +6,7 @@
 > **FOUNDER:** Roushan Kumar ([@Hey-Astreon](https://github.com/Hey-Astreon))  
 > **CO-FOUNDER:** Ayushi Raj ([@Ayushi507](https://github.com/Ayushi507))  
 > **OVERRIDE SECURITY CODE:** `9926`  
-> **LAST COGNITIVE SYNC:** December 3, 2026 (Phase 147.1: StudyPilot v4.5 — Layer 1–4 Exhaustive Bug Hunt & Integrity Fixes, 65/65 Vitest [663/663] & 4/4 Live Edge Gauntlets Verified)
+> **LAST COGNITIVE SYNC:** December 3, 2026 (Phase 147.2: StudyPilot v4.5 — Popup/Toggle/Book/`<object>`/Mark-Done Corner Closure, Parent-Course KB Bucketing Fix, 65/65 Vitest [663/663] & 5/5 Live Edge Gauntlets Verified)
 
 ---
 
@@ -6598,3 +6598,19 @@ graph TD
 - **Hard-Won Engineering Experience & Rules:**
   - **Rule (Never Parse Short Answers or Options With Unbounded Letter Regex or Delimiter Ambiguity):** Never let multi-word prose match bare single-letter option extractors, always escape DOM-injected text (`A < B`) inside Shadow HUD strings, and unify metadata builders between primary and recovery execution paths so Telemetry v2 never drifts.
 - **Status:** Complete. `node --check studypilot/**/*.js` **`ALL_JS_OK`**; `npx tsc --noEmit` **`TSC_OK`** (0 errors); whole-codebase `npx vitest run --no-file-parallelism` **65 / 65 test files (663 / 663 tests) passed (`75.09s`, `task-19640`)**; `npm run build:studypilot` built **`studypilot-extension.zip` (89.2 KB)**; all **4 live Microsoft Edge gauntlets (`task-19645`, `ALL_4_EDGE_GAUNTLETS_PASSED`)** passed (`chrome-e2e-tricky.cjs` 4/4 + Gate 4 airlocks, `v45-redteam-live-gauntlet.cjs`, `gauntlet-e2e.cjs` 10/10, `v4-zero-hardcode-gauntlet.cjs` 8/8).
+
+### 🧠 Phase 147.2: StudyPilot v4.5 — Popup UI, `/mod/book/` & `<object>` Harvest, Binary PDF Guard & Parent-Course KB Fix (December 3, 2026)
+- **The Exact Challenge & Mistake Encountered:**
+  - Deep verification against remaining UI/harvesting corners uncovered two real bugs and four untested runtime surfaces:
+    1. When `harvestMissingModuleLectures` fetched a module chapter page whose own DOM omitted the course code (e.g. `4.1.5 Book Architecture` without `CSE433` in its breadcrumb), `Scribe.extractLectureDigest(parsedDoc)` generated a truthy fallback `courseKey` (`sp_course_kb_4_1_5_book_architecture`), so `if (!digestRec.courseKey)` never ran — stranding harvested chapters outside the active course bucket (`sp_course_kb_cse433`)!
+    2. [`studypilot/hud-ui.js`](file:///x:/Career_Engine/studypilot/hud-ui.js) read `res && res.sp_auto_submit === true` on HUD Auto-Solve click (defaulting to `false` before saving Popup), inconsistent with [`popup.js`](file:///x:/Career_Engine/studypilot/popup.js) & [`content.js`](file:///x:/Career_Engine/studypilot/content.js) defaulting to `true`.
+    3. `/mod/book/` activities, `<object data>` / `<embed>` / `<frame>` same-origin HTML wrappers, binary `.pdf` embed/response exclusion, Popup UI save/reload, `TOGGLE_HUD` (`Alt+Shift+S` action path), and Stage D `"Mark as done"` auto-advancement had not yet been exercised live in Microsoft Edge.
+- **Deep Root Cause Diagnosis:**
+  - `extractLectureDigest` computes `courseKey` standalone from each fetched HTML fragment, whereas `harvestMissingModuleLectures` already holds the authoritative active course context (`courseCtx`).
+- **The Concrete Surgical Fix:**
+  1. **[`studypilot/content.js`](file:///x:/Career_Engine/studypilot/content.js):** Forced harvested module chapters to adopt the parent `Scribe.getCourseStorageKey(courseCtx)` whenever non-default (fixing orphaned per-chapter KB keys), added `/mod/book/` target inclusion, and checked HTTP `content-type` (`!ctype || /html|text\/plain|xhtml|xml/i`) before parsing responses so binary files never corrupt `DOMParser`.
+  2. **[`studypilot/agent/scribe.js`](file:///x:/Career_Engine/studypilot/agent/scribe.js):** Supported `/mod/book/` in `detectPageMode` & `parseCurriculum`, and upgraded `extractSameOriginIframeUrls` to inspect `iframe[src], frame[src], embed[src], object[data]` while rejecting `.pdf`/media binary extensions.
+  3. **[`studypilot/hud-ui.js`](file:///x:/Career_Engine/studypilot/hud-ui.js) & [`tests/studypilot-swarm.test.ts`](file:///x:/Career_Engine/tests/studypilot-swarm.test.ts):** Aligned `sp_auto_submit` / `sp_auto_advance` fallback defaults (`typeof ... !== 'undefined' ? ... === true : true`) while preserving the High-Stakes `allowAutoSubmit = false` lock in `content.js`, and added regression tests.
+- **Hard-Won Engineering Experience & Rules:**
+  - **Rule (Anchor Harvested Sub-Pages to Parent Course Bucket & Validate Content-Type):** Never store fetched syllabus fragments under their standalone fallback title hash when the quiz host already resolved the authoritative course key, and always verify HTML `content-type` before running `DOMParser`.
+- **Status:** Complete. `node --check studypilot/**/*.js` **`ALL_JS_OK`**; `npx tsc --noEmit` **`TSC_OK`** (0 errors); whole-codebase `npx vitest run --no-file-parallelism` **65 / 65 test files (663 / 663 tests) passed (`60.80s`, `task-19803`)**; `npm run build:studypilot` built **`studypilot-extension.zip` (89.5 KB)**; ALL **5 live Microsoft Edge MV3 gauntlets (`task-19807`, `ALL_5_EDGE_GAUNTLETS_PASSED`)** passed after the final edit (`v45-ui-popup-harvest-e2e.cjs`, `chrome-e2e-tricky.cjs`, `v45-redteam-live-gauntlet.cjs`, `gauntlet-e2e.cjs`, `v4-zero-hardcode-gauntlet.cjs`).

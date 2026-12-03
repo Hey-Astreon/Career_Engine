@@ -789,8 +789,8 @@
           chrome.storage.sync.get(['sp_speed_mode', 'sp_auto_submit', 'sp_auto_advance', 'sp_groq_key', 'sp_gemini_key', 'sp_cerebras_key'], (res) => {
             const config = {
               speedMode: (res && res.sp_speed_mode) || 'humanized',
-              autoSubmit: res && res.sp_auto_submit === true,
-              autoAdvance: res && res.sp_auto_advance === true,
+              autoSubmit: (res && typeof res.sp_auto_submit !== 'undefined') ? res.sp_auto_submit === true : true,
+              autoAdvance: (res && typeof res.sp_auto_advance !== 'undefined') ? res.sp_auto_advance === true : true,
               groqApiKey: res && res.sp_groq_key,
               geminiApiKey: res && res.sp_gemini_key,
               cerebrasApiKey: res && res.sp_cerebras_key

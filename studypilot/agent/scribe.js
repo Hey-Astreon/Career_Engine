@@ -78,7 +78,7 @@
     if (currentUrl.includes('/mod/resource/')) {
       return 'resource-page';
     }
-    if (currentUrl.includes('/mod/page/view.php') || currentUrl.includes('/mod/lesson/') || (doc.querySelector && doc.querySelector('.modtype_page, video, iframe[src*="video"]'))) {
+    if (currentUrl.includes('/mod/page/view.php') || currentUrl.includes('/mod/lesson/') || currentUrl.includes('/mod/book/') || (doc.querySelector && doc.querySelector('.modtype_page, video, iframe[src*="video"]'))) {
       return 'lecture-page';
     }
     if (currentUrl.includes('/course/view.php') || currentUrl.includes('/my/')) {
@@ -385,7 +385,7 @@
       // Check if it's a credit item: numbered topic, quiz, lecture, live class, or study material
       const isNumbered = CURRICULUM_TITLE_REGEX.test(rawText);
       const isQuiz = rawText.toLowerCase().includes('quiz') || href.includes('/mod/quiz/');
-      const isLecture = href.includes('/mod/page/') || href.includes('/mod/lesson/');
+      const isLecture = href.includes('/mod/page/') || href.includes('/mod/lesson/') || href.includes('/mod/book/');
       const isLiveClass = href.includes('/mod/googlemeet/') || /live\s*class/i.test(rawText);
       const isResource = href.includes('/mod/resource/') || /study\s*material|syllabus|glossary|audio\s*slm/i.test(rawText);
 
@@ -689,12 +689,13 @@
       baseOrigin = baseUrl ? new URL(baseUrl).origin : '';
     } catch (e) {}
 
-    Array.from(mainRoot.querySelectorAll('iframe[src]')).forEach((fr) => {
-      const src = (fr.getAttribute('src') || '').trim();
+    Array.from(mainRoot.querySelectorAll('iframe[src], frame[src], embed[src], object[data]')).forEach((fr) => {
+      const src = (fr.getAttribute('src') || fr.getAttribute('data') || '').trim();
       if (!src || src.startsWith('javascript:') || src.startsWith('about:')) return;
       try {
         const resolved = new URL(src, baseUrl || 'https://amigo.amityonline.com');
         if (baseOrigin && resolved.origin !== baseOrigin) return;
+        if (/\.(?:pdf|mp4|webm|mp3|wav|zip|png|jpe?g|gif|webp|docx?|pptx?)(?:$|[?#])/i.test(resolved.pathname || '')) return;
         const href = resolved.href;
         if (!seen.has(href)) {
           seen.add(href);
