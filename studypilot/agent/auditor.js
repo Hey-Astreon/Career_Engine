@@ -225,7 +225,13 @@
     }
 
     const currentVectorStr = auditResults
-      .map(a => (a && a.selectedKey ? String(a.selectedKey).toLowerCase().trim() : ''))
+      .map(a => {
+        if (!a) return '';
+        if (Array.isArray(a.selectedKeys) && a.selectedKeys.length > 0) {
+          return a.selectedKeys.map(k => String(k).toLowerCase().trim()).sort().join('+');
+        }
+        return a.selectedKey ? String(a.selectedKey).toLowerCase().trim() : '';
+      })
       .join(',');
     const hasCollision = pastVectors.includes(currentVectorStr);
 

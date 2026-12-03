@@ -153,6 +153,13 @@
           continue;
         }
         sel.value = opt.value;
+        try {
+          if (sel.options && typeof sel.options.length === 'number') {
+            Array.from(sel.options).forEach(oEl => {
+              if (String(oEl.value) === String(opt.value)) oEl.selected = true;
+            });
+          }
+        } catch (e) {}
         dispatchControlEvents(sel);
         if (!sel.value || sel.value === '0') allMatched = false;
       }
@@ -576,6 +583,7 @@
     const directBtn = findAttemptOrReattemptButton(doc);
     if (directBtn) {
       await sleep(600);
+      let clickWorked = false;
       try {
         if (typeof directBtn.focus === 'function') directBtn.focus();
         if (typeof MouseEvent !== 'undefined') {
@@ -583,38 +591,15 @@
           directBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
         }
         directBtn.click();
-
-        // 2b. Form Submission Fallback:
-        // In Moodle, 'Re-attempt quiz' is a submit button inside a form pointing to startattempt.php.
-        // If programmatic .click() is ignored by the browser, invoke requestSubmit() or submit() directly!
-        const form = directBtn.form || (typeof directBtn.closest === 'function' ? directBtn.closest('form') : null);
-        if (form) {
-          try {
-            if (typeof form.requestSubmit === 'function') {
-              form.requestSubmit(directBtn);
-            } else if (typeof HTMLFormElement !== 'undefined' && HTMLFormElement.prototype.submit) {
-              HTMLFormElement.prototype.submit.call(form);
-            } else if (typeof form.submit === 'function') {
-              form.submit();
-            }
-          } catch (e) {
-            try {
-              if (typeof HTMLFormElement !== 'undefined' && HTMLFormElement.prototype.submit) {
-                HTMLFormElement.prototype.submit.call(form);
-              }
-            } catch (err) {}
-          }
-        } else if (directBtn.tagName === 'A' && directBtn.href && typeof window !== 'undefined') {
-          window.location.href = directBtn.href;
-        }
+        clickWorked = true;
       } catch (e) {
-        try { directBtn.click(); } catch (err) {}
+        try { directBtn.click(); clickWorked = true; } catch (err) {}
       }
 
       // 3. Timed Quiz Modal Watcher:
-      // In Moodle timed assessments (e.g. 1st Module Assessment with 1 hour limit),
+      // In Moodle timed assessments (e.g. 2nd Module Assessment with 1 hour limit),
       // clicking "Attempt quiz" / "Re-attempt quiz" pops up a "Start attempt" modal!
-      // Poll up to 3.5 seconds (150ms ticks) for the modal to appear and auto-confirm it!
+      // Poll up to 3.5 seconds for the modal to appear and auto-confirm it before any fallback submit.
       const startTime = Date.now();
       const maxWaitMs = 3500;
 
@@ -634,6 +619,22 @@
             try { modalBtn.click(); } catch (err) {}
           }
           return true;
+        }
+      }
+
+      // 4. Deferred form submission fallback ONLY if .click() threw OR link anchor didn't trigger navigation
+      if (!clickWorked) {
+        const form = directBtn.form || (typeof directBtn.closest === 'function' ? directBtn.closest('form') : null);
+        if (form) {
+          try {
+            if (typeof form.requestSubmit === 'function') {
+              form.requestSubmit(directBtn);
+            } else if (typeof form.submit === 'function') {
+              form.submit();
+            }
+          } catch (e) {}
+        } else if (directBtn.tagName === 'A' && directBtn.href && typeof window !== 'undefined') {
+          window.location.href = directBtn.href;
         }
       }
 

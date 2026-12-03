@@ -138,6 +138,22 @@
       }
     });
 
+    // Fallback for card/div-based LMS summary views without standard table rows
+    if (checkedRows === 0) {
+      const summaryCards = Array.from(doc.querySelectorAll('#region-main .card, #region-main .generalbox div, #region-main .quizsummary div, #region-main p'));
+      summaryCards.forEach((el) => {
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!txt || txt.length > 240) return;
+        if (/\b(?:not\s*yet\s*answered|incomplete\s*answer|not\s*complete)\b/i.test(txt)) {
+          const qMatch = txt.match(/(?:question\s*)?(\d+)/i);
+          const qNum = qMatch ? parseInt(qMatch[1], 10) : (unansweredRows.length + 1);
+          if (!unansweredRows.some(r => r.questionNumber === qNum)) {
+            unansweredRows.push({ questionNumber: qNum, rawText: txt });
+          }
+        }
+      });
+    }
+
     return {
       isAllAnswered: unansweredRows.length === 0,
       unansweredRows,

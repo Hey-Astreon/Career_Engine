@@ -1230,18 +1230,13 @@
         }
       }
 
-      // Save current attempt selections + content-addressed option texts (preserving multi-select checkboxes & multi-page entries)
-      const currentSelections = {};
-      const currentSelectionMeta = {};
-      currentQuestions.forEach((q, idx) => {
-        const key = q.questionNumber || q.id || String(idx + 1);
-        const aud = finalAudits[idx];
+      // Save current attempt selections + content-addressed option texts (shared builder across Phase 3 & Inspector recovery)
+      const buildSelectionRecord = (q, aud, fallbackIdx) => {
+        const key = q.questionNumber || q.id || String(fallbackIdx + 1);
         const multiKeys = (q.isMultipleChoice && Array.isArray(aud.selectedKeys) && aud.selectedKeys.length > 0)
           ? aud.selectedKeys.map(k => String(k).toLowerCase().trim())
           : null;
         const chosenKey = multiKeys ? multiKeys.join('+') : aud.selectedKey;
-        currentSelections[key] = chosenKey;
-
         let selectedText = '';
         if (multiKeys && Array.isArray(q.options)) {
           selectedText = multiKeys
@@ -1252,21 +1247,32 @@
           const matchedOpt = q.options.find(o => o.key.toLowerCase() === String(aud.selectedKey).toLowerCase());
           selectedText = matchedOpt ? matchedOpt.cleanText : '';
         }
-
-        currentSelectionMeta[key] = {
-          questionSig: (Mastermind && typeof Mastermind.buildQuestionSig === 'function') ? Mastermind.buildQuestionSig(q) : (q.questionSig || ''),
-          marks: Number(q.marks) || 1,
-          selectedKey: chosenKey || null,
-          selectedKeys: multiKeys || undefined,
-          selectedMatches: (q.questionType === 'select' && aud.selectedMatches) ? aud.selectedMatches : undefined,
-          selectedText,
-          juryQuality: aud.juryQuality || undefined,
-          councilOutcome: aud.councilOutcome || undefined,
-          confidence: typeof aud.confidence === 'number' ? aud.confidence : undefined,
-          ragChars: Number(ragLengths[String(q.questionNumber || idx + 1)] || 0),
-          reasoning: aud.reasoning ? String(aud.reasoning).slice(0, 320) : undefined,
-          alternateKey: aud.alternateKey || undefined
+        return {
+          key,
+          chosenKey: chosenKey || null,
+          meta: {
+            questionSig: (Mastermind && typeof Mastermind.buildQuestionSig === 'function') ? Mastermind.buildQuestionSig(q) : (q.questionSig || ''),
+            marks: Number(q.marks) || 1,
+            selectedKey: chosenKey || null,
+            selectedKeys: multiKeys || undefined,
+            selectedMatches: (q.questionType === 'select' && aud.selectedMatches) ? aud.selectedMatches : undefined,
+            selectedText,
+            juryQuality: aud.juryQuality || undefined,
+            councilOutcome: aud.councilOutcome || undefined,
+            confidence: typeof aud.confidence === 'number' ? aud.confidence : undefined,
+            ragChars: Number(ragLengths[String(q.questionNumber || fallbackIdx + 1)] || 0),
+            reasoning: aud.reasoning ? String(aud.reasoning).slice(0, 320) : undefined,
+            alternateKey: aud.alternateKey || undefined
+          }
         };
+      };
+
+      const currentSelections = {};
+      const currentSelectionMeta = {};
+      currentQuestions.forEach((q, idx) => {
+        const rec = buildSelectionRecord(q, finalAudits[idx], idx);
+        currentSelections[rec.key] = rec.chosenKey;
+        currentSelectionMeta[rec.key] = rec.meta;
       });
       saveQuizSelections(currentQuizId, currentSelections, currentSelectionMeta, pastAttempts.length + 1);
 
@@ -1302,6 +1308,7 @@
 
             const isMissingMultiMarkOrHighStakes = Boolean(stakes.isHighStakes || (parsedQ.marks && parsedQ.marks >= 2));
             const missingLectureCtx = retrieveLectureContextForQuestion(courseKnowledgeEntries, parsedQ, Scribe, courseContext, window.location.href);
+            ragLengths[String(parsedQ.questionNumber || missing.questionNumber)] = missingLectureCtx ? missingLectureCtx.length : 0;
             const scholarAns = await Scholar.solveQuestion(parsedQ, courseContext, {
               ...config,
               lectureDigest: missingLectureCtx,
@@ -1315,28 +1322,9 @@
             }
             const recoveryOk = await Sentry.actuateSelection(parsedQ, consensus, speedMode);
             if (recoveryOk) {
-              const selKey = parsedQ.questionNumber || parsedQ.id || String(missing.questionNumber);
-              const recMultiKeys = (parsedQ.isMultipleChoice && Array.isArray(consensus.selectedKeys) && consensus.selectedKeys.length > 0)
-                ? consensus.selectedKeys.map(k => String(k).toLowerCase().trim())
-                : null;
-              const recChosenKey = recMultiKeys ? recMultiKeys.join('+') : consensus.selectedKey;
-              currentSelections[selKey] = recChosenKey;
-              let recText = '';
-              if (recMultiKeys && Array.isArray(parsedQ.options)) {
-                recText = recMultiKeys.map(mk => {
-                  const mo = parsedQ.options.find(o => o.key.toLowerCase() === mk);
-                  return mo ? mo.cleanText : '';
-                }).filter(Boolean).join(' + ');
-              } else if (Array.isArray(parsedQ.options)) {
-                const recOpt = parsedQ.options.find(o => o.key.toLowerCase() === String(consensus.selectedKey).toLowerCase());
-                recText = recOpt ? recOpt.cleanText : '';
-              }
-              currentSelectionMeta[selKey] = {
-                questionSig: (Mastermind && typeof Mastermind.buildQuestionSig === 'function') ? Mastermind.buildQuestionSig(parsedQ) : (parsedQ.questionSig || ''),
-                selectedKey: recChosenKey,
-                selectedKeys: recMultiKeys || undefined,
-                selectedText: recText
-              };
+              const rec = buildSelectionRecord(parsedQ, consensus, (missing.questionNumber || 1) - 1);
+              currentSelections[rec.key] = rec.chosenKey;
+              currentSelectionMeta[rec.key] = rec.meta;
             }
           }
           saveQuizSelections(currentQuizId, currentSelections, currentSelectionMeta, pastAttempts.length + 1);
@@ -1466,7 +1454,10 @@
       if (activeHud) {
         activeHud.setState('submitting', { statusText: 'Launching quiz attempt...' });
       }
-      await Sentry.clickAttemptQuiz(document);
+      const launched = await Sentry.clickAttemptQuiz(document);
+      if (!launched && activeHud) {
+        activeHud.setState('idle', { statusText: 'Ready to launch attempt.' });
+      }
     }
   }
 

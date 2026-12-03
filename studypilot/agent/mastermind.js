@@ -91,14 +91,26 @@
   function resolveKeyFromMetaAndOptions(matchedMeta, q) {
     if (!matchedMeta) return null;
     if (q && q.questionType === 'select') {
-      return matchedMeta.selectedMatches ? 'select' : (matchedMeta.selectedKey || null);
+      if (matchedMeta.selectedMatches && typeof matchedMeta.selectedMatches === 'object') {
+        const sortedPairs = Object.keys(matchedMeta.selectedMatches).sort()
+          .map(k => `${k}=${String(matchedMeta.selectedMatches[k]).toLowerCase().trim()}`);
+        return `select:${sortedPairs.join('&')}`;
+      }
+      return matchedMeta.selectedKey || null;
     }
     if (q && q.questionType === 'text') {
       return matchedMeta.selectedKey ? String(matchedMeta.selectedKey).trim() : null;
     }
     const qOpts = (q && Array.isArray(q.options)) ? q.options : [];
     if (q && q.isMultipleChoice && matchedMeta.selectedText && qOpts.length > 0) {
-      const parts = String(matchedMeta.selectedText).split(/\s*\|\s*|\s*\+\s*/).map(normalizeOptionText).filter(Boolean);
+      // Split cleanly on ' | ' delimiter first so options containing '+' (e.g. "Java 8+", "C++") stay intact!
+      let parts = String(matchedMeta.selectedText).split(/\s*\|\s*/).map(normalizeOptionText).filter(Boolean);
+      if (parts.length === 1 && !qOpts.some(o => normalizeOptionText(o.cleanText) === parts[0]) && parts[0].includes('+')) {
+        const plusParts = parts[0].split(/\s*\+\s*/).map(normalizeOptionText).filter(Boolean);
+        if (plusParts.length > 1 && plusParts.every(p => qOpts.some(o => normalizeOptionText(o.cleanText) === p))) {
+          parts = plusParts;
+        }
+      }
       const matchedKeys = parts
         .map(p => qOpts.find(o => normalizeOptionText(o.cleanText) === p))
         .filter(Boolean)
@@ -350,7 +362,13 @@
         const entry = cachedPerfect[qNum] || cachedPerfect[q.id];
         let correctKey = aud.selectedKey;
         if (entry && typeof entry === 'object') {
-          if (entry.text && Array.isArray(q.options)) {
+          if (q.isMultipleChoice && entry.text && Array.isArray(q.options)) {
+            const keys = String(entry.text).split(/\s*\|\s*/).map(normalizeOptionText).filter(Boolean)
+              .map(p => q.options.find(o => normalizeOptionText(o.cleanText) === p))
+              .filter(Boolean)
+              .map(o => o.key.toLowerCase());
+            if (keys.length > 0) correctKey = Array.from(new Set(keys)).sort().join('+');
+          } else if (entry.text && Array.isArray(q.options)) {
             const needle = normalizeOptionText(entry.text);
             const textMatch = q.options.find(o => normalizeOptionText(o.cleanText).includes(needle));
             correctKey = textMatch ? textMatch.key.toLowerCase() : (entry.key || aud.selectedKey);
@@ -360,9 +378,16 @@
         } else if (typeof entry === 'string') {
           correctKey = entry;
         }
+        let resolvedSelectedKey = correctKey;
+        let resolvedSelectedKeys = aud.selectedKeys;
+        if (q.isMultipleChoice && correctKey && String(correctKey).includes('+')) {
+          resolvedSelectedKeys = String(correctKey).split('+').map(k => k.trim()).filter(Boolean);
+          resolvedSelectedKey = resolvedSelectedKeys[0] || correctKey;
+        }
         return {
           ...aud,
-          selectedKey: correctKey,
+          selectedKey: resolvedSelectedKey,
+          selectedKeys: resolvedSelectedKeys,
           confidence: 1.0,
           reasoning: `[Mastermind CSP Engine: Verified 100% solution restored from knowledge vault for Quiz ${quizId}]`,
           engine: 'Mastermind CSP (Verified 10/10 Vault)'
@@ -389,20 +414,34 @@
         questions.forEach((q, i) => {
           const qNum = String(q.questionNumber || i + 1);
           const chosenKey = perfectAttempt.selections[qNum];
-          const matchedOpt = (q.options || []).find(o => o.key.toLowerCase() === chosenKey);
+          let optText = '';
+          if (q.isMultipleChoice && chosenKey && String(chosenKey).includes('+') && Array.isArray(q.options)) {
+            optText = String(chosenKey).split('+').map(k => q.options.find(o => o.key.toLowerCase() === k.trim())?.cleanText || '').filter(Boolean).join(' | ');
+          } else {
+            const matchedOpt = (q.options || []).find(o => o.key.toLowerCase() === chosenKey);
+            optText = matchedOpt ? matchedOpt.cleanText : '';
+          }
           enrichedSelections[qNum] = {
             key: chosenKey,
-            text: matchedOpt ? matchedOpt.cleanText : ''
+            text: optText
           };
         });
         storePerfectSolution(quizId, enrichedSelections);
       }
       const resolvedAudits = candidateAudits.map((aud, i) => {
-        const qNum = String(questions[i].questionNumber || i + 1);
+        const q = questions[i];
+        const qNum = String(q.questionNumber || i + 1);
         const correctKey = perfectAttempt.selections[qNum] || aud.selectedKey;
+        let resolvedSelectedKey = correctKey;
+        let resolvedSelectedKeys = aud.selectedKeys;
+        if (q && q.isMultipleChoice && correctKey && String(correctKey).includes('+')) {
+          resolvedSelectedKeys = String(correctKey).split('+').map(k => k.trim()).filter(Boolean);
+          resolvedSelectedKey = resolvedSelectedKeys[0] || correctKey;
+        }
         return {
           ...aud,
-          selectedKey: correctKey,
+          selectedKey: resolvedSelectedKey,
+          selectedKeys: resolvedSelectedKeys,
           confidence: 1.0,
           reasoning: `[Mastermind CSP Engine: Verified 100% solution restored from Attempt ${perfectAttempt.index}]`,
           engine: 'Mastermind CSP (Verified 10/10)'

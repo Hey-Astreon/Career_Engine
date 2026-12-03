@@ -105,12 +105,22 @@ function extractOptionLetter(val, options = []) {
     }
   }
 
-  // 4. Isolated single letter fallback if valid in options
-  const isolatedMatch = lower.match(/\b([a-j])\b/i);
-  if (isolatedMatch) {
-    const k = isolatedMatch[1].toLowerCase();
+  // 4. Explicit cue letter fallback ('option c', 'ans: d'), then concise isolated single letter (avoid matching English article 'a' in long prose)
+  const cuedMatch = lower.match(/\b(?:option|choice|letter|ans|answer)\s*[:\-(\[]*\s*([a-j])\b/i);
+  if (cuedMatch) {
+    const k = cuedMatch[1].toLowerCase();
     if (!options.length || options.some(o => (o.key || '').toLowerCase() === k)) {
       return k;
+    }
+  }
+
+  if (lower.length <= 12) {
+    const isolatedMatch = lower.match(/\b([a-j])\b/i);
+    if (isolatedMatch) {
+      const k = isolatedMatch[1].toLowerCase();
+      if (!options.length || options.some(o => (o.key || '').toLowerCase() === k)) {
+        return k;
+      }
     }
   }
 

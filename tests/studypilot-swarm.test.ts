@@ -3407,5 +3407,101 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(contentSrc).toContain("auditDeltaCandidates");
       expect(hudSrc).toContain("updateRagStatus");
     });
+
+    it("Layer 1-4 audit regressions: article-safe extractOptionLetter, id-less input dedup, card summary Gate 4, '+' multi-select texts, and HUD escaping", async () => {
+      const bg: any = await import("../studypilot/background.js");
+      const opts3 = [
+        { key: "a", cleanText: "Alpha" },
+        { key: "b", cleanText: "Beta" },
+        { key: "c", cleanText: "Gamma" }
+      ];
+      // Must NOT misread English article 'a' inside prose as option key 'a'!
+      expect(bg.extractOptionLetter("Option c cannot be called on a variable", opts3)).toBe("c");
+      expect(bg.extractOptionLetter("Using a long explanation without cue words", opts3)).toBeNull();
+      expect(bg.extractOptionLetter("c", opts3)).toBe("c");
+
+      // Scribe: id-less shared inputElement across .answer > div and .answer label never duplicates into key 'a' + 'b'
+      const sharedInput = { id: "", name: "q1", type: "radio", value: "0", disabled: false };
+      const labelNode = { tagName: "LABEL", innerText: "Alpha choice", textContent: "Alpha choice", querySelector: (s: string) => s.includes("input") ? sharedInput : null };
+      const divWrapper = { tagName: "DIV", querySelector: (s: string) => s.includes("input") ? sharedInput : (s.includes("label") ? labelNode : null) };
+      const selOutsideTable = {
+        id: "cloze_sel_1",
+        name: "cloze_1",
+        options: [{ value: "0", text: "Choose..." }, { value: "1", text: "TCP 443" }],
+        closest: () => null,
+        parentElement: { previousElementSibling: null }
+      };
+      const parsedEdge = StudyPilotScribe.parseMoodleQuestions({
+        title: "Audit Edge Quiz",
+        getElementById: () => null,
+        querySelector: (s: string) => s.includes('label[for="cloze_sel_1"]') ? { innerText: "HTTPS Default Port" } : null,
+        querySelectorAll: (s: string) => {
+          if (s.includes(".que")) {
+            return [
+              {
+                id: "q_dup",
+                querySelector: (x: string) => x.includes(".no") ? { textContent: "1" } : (x.includes(".qtext") ? { innerText: "Single id-less opt?" } : null),
+                querySelectorAll: (x: string) => x.includes(".answer") ? [divWrapper, labelNode] : []
+              },
+              {
+                id: "q_sel_lbl",
+                querySelector: (x: string) => x.includes(".no") ? { textContent: "2" } : (x.includes(".qtext") ? { innerText: "Cloze select:" } : null),
+                querySelectorAll: (x: string) => x.includes("select") ? [selOutsideTable] : []
+              }
+            ];
+          }
+          return [];
+        }
+      } as any);
+      expect(parsedEdge.questions[0].options.length).toBe(1);
+      expect((parsedEdge.questions[1] as any).selectControls[0].prompt).toBe("HTTPS Default Port");
+
+      // Inspector Gate 4 card-based summary without table rows still catches "Not yet answered"
+      const cardSummary = StudyPilotInspector.verifySummaryAllAnswered({
+        querySelectorAll: (s: string) => s.includes("#region-main")
+          ? [{ innerText: "Question 3: Not yet answered" }]
+          : []
+      } as any);
+      expect(cardSummary.isAllAnswered).toBe(false);
+      expect(cardSummary.unansweredRows[0].questionNumber).toBe(3);
+
+      // Mastermind preserves options containing literal '+' (e.g. "Java 8+", "C++") when delimited with ' | ' AND splits selectedKeys in restore-perfect
+      const plusQs = [
+        {
+          id: "q1",
+          questionNumber: 1,
+          isMultipleChoice: true,
+          options: [
+            { key: "a", cleanText: "Java 8+" },
+            { key: "b", cleanText: "Python" },
+            { key: "c", cleanText: "C++" }
+          ]
+        }
+      ];
+      const plusPerf: any[] = [{
+        score: 1,
+        total: 1,
+        percentage: 100,
+        selections: { "1": "b+c" },
+        selectionMeta: { "1": { questionSig: "q1", selectedKey: "b+c", selectedText: "Java 8+ | C++" } }
+      }];
+      const plusPlan: any = StudyPilotMastermind.deduceNextVector(plusQs as any, [{ selectedKey: "b", selectedKeys: ["b"], confidence: 0.9 }], plusPerf, "plus_vault_test");
+      expect(plusPlan.resolvedAudits[0].selectedKeys).toEqual(["a", "c"]);
+
+      // Auditor collision checks selectedKeys array
+      const coll: any = StudyPilotAuditor.resolveVectorCollision(
+        [{ id: "q1", questionNumber: 1, isMultipleChoice: true, options: [{ key: "a", cleanText: "A" }, { key: "b", cleanText: "B" }, { key: "c", cleanText: "C" }] }] as any,
+        [{ selectedKey: "a", selectedKeys: ["a", "c"], alternateKey: "b", confidence: 0.85, reasoning: "Multi" }] as any,
+        [{ selections: { "1": "a+c" } }]
+      );
+      expect(coll.collisionDetected).toBe(true);
+
+      const fs = await import("fs");
+      const hudSrc = fs.readFileSync("studypilot/hud-ui.js", "utf8");
+      const contentSrc = fs.readFileSync("studypilot/content.js", "utf8");
+      expect(hudSrc).toContain("this.escapeHtml(log.selectedKey)");
+      expect(hudSrc).toContain("this.escapeHtml(log.engine");
+      expect(contentSrc).toContain("const buildSelectionRecord =");
+    });
   });
 });

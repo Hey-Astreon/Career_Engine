@@ -232,8 +232,8 @@
         // Normalize non-breaking spaces and whitespace
         cleanText = cleanText.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
 
-        // Avoid duplicate options
-        if (!options.some(o => o.key === key && o.inputId === input.id)) {
+        // Avoid duplicate options (dedupe also by live input element reference so id-less nested label+div never adds twice!)
+        if (!options.some(o => o.inputElement === input || (o.key === key && o.inputId === input.id))) {
           options.push({
             key,
             rawText,
@@ -272,6 +272,10 @@
                 }
                 if (!rowPrompt && sel.parentElement && sel.parentElement.previousElementSibling) {
                   rowPrompt = (sel.parentElement.previousElementSibling.innerText || sel.parentElement.previousElementSibling.textContent || '').replace(/\s+/g, ' ').trim();
+                }
+                if (!rowPrompt && sel.id && typeof doc.querySelector === 'function') {
+                  const lbl = doc.querySelector(`label[for="${sel.id}"]`);
+                  if (lbl) rowPrompt = (lbl.innerText || lbl.textContent || '').replace(/\s+/g, ' ').trim();
                 }
               } catch (e) {}
 

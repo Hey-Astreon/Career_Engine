@@ -762,8 +762,8 @@
             ${this.data.logs.map(log => `
               <div class="sp-log-item">
                 <div class="sp-log-header">
-                  <span>Q${log.questionNumber} Answer: (${log.selectedKey})</span>
-                  <span style="font-size: 10px; color: var(--sp-green);">${log.engine || 'Consensus'}</span>
+                  <span>Q${this.escapeHtml(log.questionNumber)} Answer: (${this.escapeHtml(log.selectedKey)})</span>
+                  <span style="font-size: 10px; color: var(--sp-green);">${this.escapeHtml(log.engine || 'Consensus')}</span>
                 </div>
                 <div class="sp-log-reason">${this.escapeHtml(log.reasoning)}</div>
               </div>
