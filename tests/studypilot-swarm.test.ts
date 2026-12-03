@@ -3684,6 +3684,32 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       } finally {
         (globalThis as any).chrome = originalChrome;
       }
+
+      // 7. When BOTH primary slots fail (Groq 429 & Gemini 503) on Attempt 1, immediately sweep slots[2..] (NVIDIA / Cerebras / Gemini-Lite)
+      global.fetch = (async (url: string) => {
+        if (String(url).includes("groq.com")) return { ok: false, status: 429, headers: { get: () => "2" } } as any;
+        if (String(url).includes("gemini-flash-lite-latest")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ option_evaluations: { a: "T", b: "F" }, summary: "Lite rescue", selectedKey: "a", confidence: 0.92 }) }] } }]
+            })
+          } as any;
+        }
+        return { ok: false, status: 503 } as any;
+      }) as any;
+      try {
+        const rescue = await bg.executeBackgroundAiSolve(
+          { id: "q_dual_fail", questionNumber: 1, questionText: "Test dual primary outage?", options: [{ key: "a", cleanText: "Correct" }, { key: "b", cleanText: "Wrong" }] },
+          "Course",
+          { groqApiKey: "test-groq", geminiApiKey: "test-gemini", nvidiaApiKey: "test-nvidia" }
+        );
+        expect(rescue.failed).not.toBe(true);
+        expect(rescue.selectedKey).toBe("a");
+      } finally {
+        global.fetch = originalFetch;
+      }
     });
   });
 });

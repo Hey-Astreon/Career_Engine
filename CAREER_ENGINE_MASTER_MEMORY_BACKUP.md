@@ -6,7 +6,7 @@
 > **FOUNDER:** Roushan Kumar ([@Hey-Astreon](https://github.com/Hey-Astreon))  
 > **CO-FOUNDER:** Ayushi Raj ([@Ayushi507](https://github.com/Ayushi507))  
 > **OVERRIDE SECURITY CODE:** `9926`  
-> **LAST COGNITIVE SYNC:** December 3, 2026 (Phase 148.1: StudyPilot v5.0 — MV3 Hot-Reload Open-Tab Auto-Reinjection, Persistent `studypilot-ai-stream` Keep-Alive Port & Explicit Runtime Error Diagnostics, 664/664 Vitest & 6/6 Live Edge Suites)
+> **LAST COGNITIVE SYNC:** December 3, 2026 (Phase 148.2: StudyPilot v5.0 — Dual-Primary Outage Sweep to `slots[2..]` + Rate-Limit `429` Burst Auto-Recovery, 65/65 Vitest [664/664] & 4/4 Live Edge Verification Passed)
 
 ---
 
@@ -6649,3 +6649,15 @@ graph TD
 - **Hard-Won Engineering Experience & Rules:**
   - **Rule (Never Discard `chrome.runtime.lastError` or Rely on Ephemeral >30s `sendMessage` in MV3):** Always pass long-running AI orchestration over a keep-alive `chrome.runtime.connect` port, ensure client relay timers strictly exceed worker deadlines (`54s > 46s`), and auto-reinject open LMS tabs in `onInstalled` so extension reloads never orphan live exams.
 - **Status:** Complete. `node --check studypilot/**/*.js` **`ALL_JS_OK`**; `npx tsc --noEmit` **`TSC_OK`** (0 errors); whole-codebase `npx vitest run --no-file-parallelism` **65 / 65 test files (664 / 664 tests) passed (`68.85s`, `task-19975`)**; `npm run build:studypilot` built **`studypilot-extension.zip` (99.0 KB)**; ALL **6 live Microsoft Edge MV3 suites (`task-19979`, `ALL_6_EDGE_GAUNTLETS_PASSED`)** passed cleanly after the final edit (`v50-proof-engine-live-e2e.cjs`, `v45-ui-popup-harvest-e2e.cjs`, `chrome-e2e-tricky.cjs`, `v45-redteam-live-gauntlet.cjs`, `gauntlet-e2e.cjs`, `v4-zero-hardcode-gauntlet.cjs`).
+
+### 🧠 Phase 148.2: StudyPilot v5.0 — Dual-Primary Outage Cascade Sweep & Rate-Limit Recovery (December 3, 2026)
+- **The Exact Challenge & Mistake Encountered:**
+  - Live `Quiz : 1.1.2 Data Servers Optimization` (`media_1796299854605_9c9c697f.jpg`) hit `AI Cascade Unavailable [groq/*:429, gemini/2.5:503, 3-flash:429, 3.1-lite:503]` without ever attempting `nvidia`, `cerebras`, or `gemini-lite` (`gemini-flash-lite-latest`).
+- **Deep Root Cause Diagnosis:**
+  - Inside `executeBackgroundAiSolve` (`studypilot/background.js`), `findReplacementJuror` only triggered when *one* juror succeeded (`jurorA && !jurorB` or `!jurorA && jurorB`), and the fallback `runFirstAvailableProvider` block was gated on `excludedTexts.length > 0`. When BOTH `slotA` (`groq`) and `slotB` (`gemini`) failed simultaneously on Attempt 1, `slots.slice(2)` (`nvidia`, `cerebras`, `gemini-lite`) were skipped completely.
+- **The Concrete Surgical Fix:**
+  1. **[`studypilot/background.js`](file:///x:/Career_Engine/studypilot/background.js):** When `!jurorA && !jurorB`, immediately sweep `slots.slice(2)` via `runFirstAvailableProvider` (plus `findReplacementJuror` if one hits); if still empty AND diagnostics show rate-limiting (`:429` or `:cooldown`, strictly skipping non-rate-limit `:500` tests) within budget (`<= 16s`), wait out `soonestAny + 250ms` and recover automatically.
+  2. **[`tests/studypilot-swarm.test.ts`](file:///x:/Career_Engine/tests/studypilot-swarm.test.ts):** Added dual-primary outage regression (`groq:429` + `gemini:503` -> `gemini-flash-lite-latest` rescue).
+- **Hard-Won Engineering Experience & Rules:**
+  - **Rule (Never Gate Backup Provider Sweeps on `excludedTexts.length > 0`):** Whenever both Stage-1 primary slots fail simultaneously, unconditionally sweep all remaining provider slots (`slots.slice(2)`) and wait out brief `:429` cooldowns before failing loudly.
+- **Status:** Complete. `node --check studypilot/**/*.js` **`ALL_JS_OK`**; `npx tsc --noEmit` **`TSC_OK`** (0 errors); whole-codebase `npx vitest run --no-file-parallelism` **65 / 65 test files (664 / 664 tests) passed (`55.43s`, `task-20032`)**; `npm run build:studypilot` built **`studypilot-extension.zip` (99.3 KB)**; **4 / 4 live Microsoft Edge MV3 suites (`task-20036`, `LIVE_EDGE_SUITES_PASSED`)** passed (`v50-proof-engine-live-e2e.cjs`, `v45-ui-popup-harvest-e2e.cjs`, `chrome-e2e-tricky.cjs`, `v4-zero-hardcode-gauntlet.cjs` 8/8).

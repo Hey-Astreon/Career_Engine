@@ -1050,6 +1050,33 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     jurorA = await findReplacementJuror(jurorB);
   }
 
+  // If BOTH primary Frontier slots (e.g. Groq 429 & Gemini 503/429) failed simultaneously,
+  // sweep ALL remaining slots (NVIDIA, Cerebras, Gemini-Lite) BEFORE giving up!
+  if (!jurorA && !jurorB && Date.now() + 2500 < deadlineTs) {
+    const remainingSlots = slots.slice(2);
+    if (remainingSlots.length > 0) {
+      const backupHit = await runFirstAvailableProvider(remainingSlots, blindSystem, prompt, diagnostics, [], deadlineTs, question, excludedTexts);
+      if (backupHit && backupHit.normalized) {
+        jurorA = backupHit.normalized;
+        if (Date.now() + 2500 < deadlineTs) {
+          jurorB = await findReplacementJuror(jurorA);
+        }
+      }
+    }
+  }
+
+  // If rate-limited (429/cooldown) with budget left, wait out the shortest Retry-After burst and recover cleanly
+  if (!jurorA && !jurorB && diagnostics.some(d => d.endsWith(':429') || d.endsWith(':cooldown'))) {
+    const soonestAny = slots.reduce((best, s) => Math.min(best, getSoonestCooldownMs(s)), Infinity);
+    if (Number.isFinite(soonestAny) && soonestAny > 0 && soonestAny <= 16000 && Date.now() + soonestAny + 6000 < deadlineTs) {
+      await new Promise(r => setTimeout(r, soonestAny + 250));
+      const recovered = await runFirstAvailableProvider(slots, blindSystem, prompt, diagnostics, [], deadlineTs, question, excludedTexts);
+      if (recovered && recovered.normalized) {
+        jurorA = recovered.normalized;
+      }
+    }
+  }
+
   // Strictly handle constrained retry if ALL returned picks were empirically disproven on retries
   if (!jurorA && !jurorB && excludedTexts.length > 0 && Date.now() + 3000 < deadlineTs) {
     const strictPrompt = buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, {
