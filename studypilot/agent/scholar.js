@@ -188,7 +188,7 @@
   }
 
   async function solveWithBackgroundRelay(question, courseContext, config = {}) {
-    const response = await invokeBackgroundAction('SOLVE_QUESTION_SWARM', { question, courseContext, config }, 54000);
+    const response = await invokeBackgroundAction('SOLVE_QUESTION_SWARM', { question, courseContext, config }, 65000);
     if (response && response.success && response.result) {
       return response.result;
     }

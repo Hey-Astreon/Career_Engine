@@ -877,7 +877,10 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
     }
 
     if (res.ok) {
-      const data = await res.json();
+      const data = await Promise.race([
+        res.json(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Body read timeout')), timeoutMs))
+      ]);
       let rawContent = '';
       if (provider === 'gemini' || provider === 'gemini-lite') {
         const parts = Array.isArray(data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts)
@@ -1805,17 +1808,48 @@ Return strictly valid JSON:
 
 // 8. Long-Lived Port & Message Listeners for MV3 Stability (Zero 30s Idle Drops)
 async function dispatchAiAction(action, payload = {}) {
+  const withHardDeadline = (promise, limitMs, fallbackObj) => {
+    let timer = null;
+    return Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallbackObj), limitMs);
+      })
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  };
+
   if (action === 'AUDIT_DELTA_CANDIDATES') {
-    const result = await executeDeltaAuditChallenge(payload || {});
+    const result = await withHardDeadline(
+      executeDeltaAuditChallenge(payload || {}),
+      34000,
+      { action: 'keep_prior', contradicted: false, reason: 'Delta audit hard-deadline reached.' }
+    );
     return { success: true, result };
   }
   if (action === 'CHALLENGE_ANSWER_SKEPTIC') {
-    const result = await executeSkepticAudit(payload || {});
+    const result = await withHardDeadline(
+      executeSkepticAudit(payload || {}),
+      34000,
+      { failed: true, selectedKey: null, confidence: 0, reasoning: 'Skeptic audit hard-deadline reached.', engine: 'AI Cascade Timeout' }
+    );
     return { success: Boolean(result && !result.failed), result };
   }
   if (action === 'SOLVE_QUESTION_SWARM') {
     const { question, courseContext, config } = payload || {};
-    const result = await executeBackgroundAiSolve(question, courseContext, config);
+    const result = await withHardDeadline(
+      executeBackgroundAiSolve(question, courseContext, config),
+      52000,
+      {
+        failed: true,
+        selectedKey: null,
+        confidence: 0,
+        error: 'AI Cascade timed out after 52s (cloud providers slow or rate-limited). Retry once.',
+        reasoning: 'AI Cascade timed out after 52s (cloud providers slow or rate-limited). Retry once.',
+        engine: 'AI Cascade Timeout'
+      }
+    );
     return { success: Boolean(result && !result.failed), result, error: result && result.error };
   }
   return { success: false, error: `Unknown action: ${action}` };
