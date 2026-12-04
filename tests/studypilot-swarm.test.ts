@@ -3997,5 +3997,72 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       const report = auditor.summarizeAssuranceReport([multiAudit], [{ questionNumber: 1 }]);
       expect(report.provenCount).toBe(1);
     });
+
+    it("never skips cross-family 2nd opinion on NOT traps or All-of-the-above options even with a verified textbook quote", async () => {
+      const path = await import("node:path");
+      const bg = require(path.resolve(process.cwd(), "studypilot/background.js"));
+      const originalFetch = global.fetch;
+
+      const digest = "[Textbook p.9]\nProcedures are documented instructions that guide users on how to operate the DBMS effectively.";
+      let calls = 0;
+      global.fetch = (async (url: string) => {
+        calls++;
+        const isGroq = String(url).includes("groq.com");
+        // Juror A (Groq) falls for All-of-the-above contradiction; Juror B (Gemini) picks 'd'; Arbiter picks 'd'
+        const payload = isGroq
+          ? {
+              option_evaluations: { a: "T", b: "T", c: "T", d: "All of the above" },
+              summary: "All listed options are components of the DBMS.",
+              lecture_quote: "Procedures are documented instructions that guide users on how to operate the DBMS effectively.",
+              textbook_page: 9,
+              confidence: 0.96,
+              selectedKey: "c",
+            }
+          : {
+              option_evaluations: { a: "T", b: "T", c: "T", d: "All of the above" },
+              summary: "Users, Procedures, and Software are all DBMS components, so All of the above (d) is correct.",
+              decisive_reasoning: "All of the above (d) covers Users, Procedures, and Software.",
+              lecture_quote: "Procedures are documented instructions that guide users on how to operate the DBMS effectively.",
+              textbook_page: 9,
+              confidence: 0.99,
+              selectedKey: "d",
+              winnerKey: "d",
+            };
+        if (isGroq) {
+          return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(payload) } }] }) } as any;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
+            choices: [{ message: { content: JSON.stringify(payload) } }],
+          }),
+        } as any;
+      }) as any;
+
+      try {
+        const res = await bg.executeBackgroundAiSolve(
+          {
+            id: "q_all_above",
+            questionNumber: 2,
+            marks: 1,
+            questionText: "Which of the following is the component database:",
+            options: [
+              { key: "a", cleanText: "Users." },
+              { key: "b", cleanText: "Procedures." },
+              { key: "c", cleanText: "Software." },
+              { key: "d", cleanText: "All of the above." },
+            ],
+          },
+          "CSIT132",
+          { groqApiKey: "gsk_test", geminiApiKey: "gem_test", nvidiaApiKey: "nv_test", lectureDigest: digest }
+        );
+        expect(calls).toBeGreaterThanOrEqual(2);
+        expect(res.selectedKey).toBe("d");
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
   });
 });

@@ -1238,13 +1238,24 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     return attached;
   };
 
-  // Check if 1-call Textbook-Grounded Primary Solve is already PROVEN & high-confidence
+  // Check if 1-call Textbook-Grounded Primary Solve is already PROVEN & high-confidence.
+  // NEVER skip Cross-Family 2nd Opinion on negative traps (NOT/EXCEPT/FALSE), composite options (All/None/Both of the above),
+  // or when the model's own summary contradicts its selectedKey!
   const primaryQuoteCheck = verifyQuoteGrounded(
     jurorA.lectureQuote || (jurorA.proof && jurorA.proof.lecture_quote) || '',
     effectiveDigest
   );
   const primaryConf = typeof jurorA.confidence === 'number' ? jurorA.confidence : 0;
-  const needsCrossCheck = !primaryQuoteCheck.verified || primaryConf < 0.90 || isWeighted || Boolean(effectiveConfig && effectiveConfig.forceJury);
+  const hasNegativeTrap = /\b(?:not|except|false|incorrect|least|never|neither|wrong)\b/i.test(question.questionText || '');
+  const allOfAboveOpt = options.find(o => /\b(?:all\s+of\s+the\s+above|all\s+listed\s+options)\b/i.test(o.cleanText || ''));
+  const hasCompositeOption = Boolean(allOfAboveOpt) || options.some(o => /\b(?:none\s+of\s+the\s+above|both\s+[a-d]\s*(?:&|and)\s*[a-d])\b/i.test(o.cleanText || ''));
+  const summaryBlob = `${jurorA.reasoning || ''} ${(jurorA.proof && jurorA.proof.trap_audit) || ''}`;
+  const hasSummaryContradiction = Boolean(
+    allOfAboveOpt &&
+    jurorA.selectedKey !== allOfAboveOpt.key.toLowerCase() &&
+    /\b(?:all\s+(?:listed\s+)?options|all\s+of\s+the\s+above|all\s+(?:three|four)\s+(?:options|statements)|every\s+option)\b/i.test(summaryBlob)
+  );
+  const needsCrossCheck = !primaryQuoteCheck.verified || primaryConf < 0.90 || isWeighted || hasNegativeTrap || hasCompositeOption || hasSummaryContradiction || Boolean(effectiveConfig && effectiveConfig.forceJury);
 
   if (!needsCrossCheck) {
     jurorA.councilOutcome = 'textbook-proven';
