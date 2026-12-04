@@ -738,22 +738,8 @@
         const Inspector = window.StudyPilotInspector;
         if (!Sentry || !Scribe) return;
 
-        // Stage A: On Summary Page, Auto-Submit (PRACTICE ONLY + GATE 4 SERVER-STATUS AIRLOCK)
+        // Stage A: On Summary Page, Auto-Submit when enabled (Enforces GATE 4 SERVER-STATUS AIRLOCK)
         if (currentPageMode === 'quiz-summary' && autoSubmit) {
-          const summaryStakes = (Inspector && typeof Inspector.getAssessmentStakes === 'function')
-            ? Inspector.getAssessmentStakes(document)
-            : { isHighStakes: false };
-
-          if (summaryStakes.isHighStakes) {
-            // SAFETY LAW: never submit a finite-attempt assessment automatically.
-            if (activeHud) {
-              activeHud.setState('idle', {
-                statusText: '🛡️ High-Stakes Assessment: review your answers, then click "Submit all and finish" manually. Auto-submit is disabled.'
-              });
-            }
-            return;
-          }
-
           // GATE 4 AIRLOCK: Block blank/incomplete submissions at summary.php!
           if (Inspector && typeof Inspector.verifySummaryAllAnswered === 'function') {
             const summaryAudit = Inspector.verifySummaryAllAnswered(document);
@@ -1069,12 +1055,8 @@
       ? Inspector.getAssessmentStakes(document)
       : { isHighStakes: false, attemptsAllowed: Infinity, attemptsUsed: 0, attemptsRemaining: Infinity, canSafelyAttempt: true };
 
-    // SAFETY LAW: On a finite-attempt high-stakes assessment, StudyPilot may fill answers but
-    // MUST NEVER submit the attempt automatically. Moodle only consumes an attempt when it is
-    // submitted, so pausing here keeps the student's remaining attempts completely safe and
-    // lets them review every answer before committing.
     const isHighStakesAssessment = Boolean(stakes.isHighStakes);
-    const allowAutoSubmit = Boolean(config.autoSubmit) && !isHighStakesAssessment;
+    const allowAutoSubmit = Boolean(config.autoSubmit);
 
     const currentQuizId = getQuizId(window.location.href);
     const quizMemory = loadQuizMemory(currentQuizId);
@@ -1560,7 +1542,7 @@
         }
       }
 
-      // Step 4: Auto-Submit if enabled (NEVER on finite-attempt high-stakes assessments)
+      // Step 4: Auto-Submit if enabled (protected by Inspector Gate 1 & Gate 4 airlocks)
       if (allowAutoSubmit) {
         if (activeHud) {
           activeHud.setState('submitting', {
@@ -1574,10 +1556,10 @@
         if (typeof activeHud.updateAssuranceReport === 'function' && Auditor && typeof Auditor.summarizeAssuranceReport === 'function') {
           activeHud.updateAssuranceReport(Auditor.summarizeAssuranceReport(finalAudits, currentQuestions));
         }
-        if (isHighStakesAssessment) {
+        if (isHighStakesAssessment && !allowAutoSubmit) {
           activeHud.setState('idle', {
             total: currentQuestions.length,
-            statusText: `🛡️ All ${currentQuestions.length} answers filled. Auto-submit is disabled on this finite-attempt assessment — check any amber cards below, then click "Finish attempt" yourself.`
+            statusText: `🛡️ All ${currentQuestions.length} answers filled. Auto-submit is disabled — check any amber cards below, then click "Finish attempt" yourself.`
           });
         } else {
           activeHud.setState('complete', {
