@@ -875,7 +875,7 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
     if (err && (err.name === 'AbortError' || /abort|timeout/i.test(err.message || ''))) {
       modelCooldowns.set(`${provider}:${modelName}`, Date.now() + 45000);
       if (provider === 'nvidia') {
-        nvidiaQuotaExhaustedUntil = Date.now() + 90000;
+        nvidiaQuotaExhaustedUntil = Date.now() + 300000;
       }
     }
     console.warn(`[StudyPilot Background] ${provider} (${modelName}) error: ${err.message}`);
@@ -885,11 +885,11 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
 
 function getProviderSlots(userConfig = {}) {
   return [
-    { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 11000 },
-    { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 11000 },
-    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 11500 },
-    { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: (Date.now() > cerebrasQuotaExhaustedUntil) ? (userConfig.cerebrasApiKey || '') : '', timeoutMs: 8000 },
-    { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB), timeoutMs: 8000 }
+    { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 10000 },
+    { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 10000 },
+    { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: (Date.now() > cerebrasQuotaExhaustedUntil) ? (userConfig.cerebrasApiKey || '') : '', timeoutMs: 7500 },
+    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 4500 },
+    { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB), timeoutMs: 7500 }
   ].filter(slot => Boolean(slot.apiKey));
 }
 
@@ -899,13 +899,14 @@ async function solveViaSlot(slot, systemPrompt, userPrompt, question, diagnostic
   let tried = 0;
   for (const modelName of slot.models) {
     if (tried >= limit) break;
-    if (Date.now() >= deadlineTs) {
+    if (slot.provider === 'nvidia' && Date.now() < nvidiaQuotaExhaustedUntil) break;
+    const remainingMs = deadlineTs - Date.now();
+    if (remainingMs < 1500) {
       diagnostics.push('budget_deadline_reached');
       return null;
     }
     if (excludedModelPairs && excludedModelPairs.has(`${slot.provider}:${modelName}`)) continue;
     tried++;
-    const remainingMs = Math.max(2000, deadlineTs - Date.now());
     const raw = await invokeRawJsonCall({
       provider: slot.provider,
       modelName,
@@ -949,12 +950,13 @@ async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagno
 
   for (const slot of ordered) {
     for (const modelName of slot.models) {
-      if (Date.now() >= deadlineTs) {
+      if (slot.provider === 'nvidia' && Date.now() < nvidiaQuotaExhaustedUntil) break;
+      const remainingMs = deadlineTs - Date.now();
+      if (remainingMs < 1500) {
         diagnostics.push('budget_deadline_reached');
         return null;
       }
       if (excludedModelPairs.has(`${slot.provider}:${modelName}`)) continue;
-      const remainingMs = Math.max(2000, deadlineTs - Date.now());
       const raw = await invokeRawJsonCall({
         provider: slot.provider,
         modelName,

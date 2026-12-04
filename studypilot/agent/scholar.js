@@ -70,7 +70,7 @@
   }
 
   // 3. Resilient MV3 Relayer (Long-Lived Keep-Alive Port + sendMessage Fallback + Explicit Diagnostics)
-  async function invokeBackgroundAction(action, payload = {}, timeoutMs = 54000) {
+  async function invokeBackgroundAction(action, payload = {}, timeoutMs = 65000) {
     if (typeof chrome === 'undefined' || !chrome.runtime) {
       return { success: false, error: 'Chrome runtime unavailable.' };
     }
