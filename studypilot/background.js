@@ -1053,18 +1053,8 @@ function attachProofMetadata(result, question, lectureDigest = '', symbolicFacts
   };
 }
 
-async function executeBackgroundAiSolve(question, courseContext, userConfig = {}) {
-  const isWeighted = Boolean(question && question.marks && question.marks >= 2);
-  const deadlineTs = Date.now() + (isWeighted ? 46000 : 38000);
-  const options = Array.isArray(question && question.options) ? question.options : [];
-  const excludedTexts = Array.isArray(userConfig.excludedOptionTexts) ? userConfig.excludedOptionTexts : [];
-
-  if (!question) {
-    return { failed: true, selectedKey: null, confidence: 0, reasoning: 'Missing question payload.', engine: 'AI Cascade Unavailable' };
-  }
-
-  // Textbook-First Retrieval: auto-query bundled Semester-III PDF textbook when available
-  let effectiveDigest = (userConfig && userConfig.lectureDigest) || '';
+async function resolveEffectiveDigest(courseContext, question, existingDigest = '') {
+  let effectiveDigest = existingDigest || '';
   let textbookMeta = null;
   let topBookPages = [];
   try {
@@ -1081,6 +1071,25 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
       }
     }
   } catch (e) {}
+  return { effectiveDigest, textbookMeta, topBookPages };
+}
+
+async function executeBackgroundAiSolve(question, courseContext, userConfig = {}) {
+  const isWeighted = Boolean(question && question.marks && question.marks >= 2);
+  const deadlineTs = Date.now() + (isWeighted ? 46000 : 38000);
+  const options = Array.isArray(question && question.options) ? question.options : [];
+  const excludedTexts = Array.isArray(userConfig.excludedOptionTexts) ? userConfig.excludedOptionTexts : [];
+
+  if (!question) {
+    return { failed: true, selectedKey: null, confidence: 0, reasoning: 'Missing question payload.', engine: 'AI Cascade Unavailable' };
+  }
+
+  // Textbook-First Retrieval: auto-query bundled Semester-III PDF textbook when available
+  const { effectiveDigest, textbookMeta, topBookPages } = await resolveEffectiveDigest(
+    courseContext,
+    question,
+    (userConfig && userConfig.lectureDigest) || ''
+  );
 
   const effectiveConfig = { ...userConfig, lectureDigest: effectiveDigest };
 
@@ -1384,9 +1393,10 @@ async function executeSkepticAudit(payload = {}, deadlineOverride = null) {
   const slots = getProviderSlots(config);
   const options = Array.isArray(question.options) ? question.options : [];
   const computedFacts = symbolicFacts || runSymbolicVerificationChecks(question);
+  const { effectiveDigest: skDigest, topBookPages: skBookPages } = await resolveEffectiveDigest(courseContext, question, lectureDigest);
   const mathBlock = computedFacts ? `\nDETERMINISTIC MATH WORKSHEET:\n${computedFacts}\n` : '';
-  const lectureBlock = lectureDigest
-    ? `\nRETRIEVED COURSE LECTURE EXCERPT:\n${lectureDigest}\n`
+  const lectureBlock = skDigest
+    ? `\nRETRIEVED COURSE TEXTBOOK / LECTURE EXCERPT:\n${skDigest}\n`
     : '';
 
   const candSig = getCanonicalAnswerSignature(candidate, question);
@@ -1464,7 +1474,7 @@ ${skepticSchema}`;
       ...candidate,
       skepticStatus: 'unavailable',
       skepticNotes: 'Adversarial Skeptic unavailable or timed out.'
-    }, question, lectureDigest, computedFacts);
+    }, question, skDigest, computedFacts, skBookPages);
   }
 
   const skProvider = (skHit && (skHit.provider || (skHit.raw && skHit.raw.provider))) || 'ai';
@@ -1472,7 +1482,7 @@ ${skepticSchema}`;
   const skQuote = skParsed.lecture_quote && !/^none$/i.test(String(skParsed.lecture_quote).trim())
     ? String(skParsed.lecture_quote).trim()
     : '';
-  const bestQuote = verifyQuoteGrounded(skQuote, lectureDigest).verified ? skQuote : (candidate.lectureQuote || '');
+  const bestQuote = verifyQuoteGrounded(skQuote, skDigest).verified ? skQuote : (candidate.lectureQuote || '');
 
   const isChallenged = skParsed.challenged === true && (typeof skParsed.confidence !== 'number' || skParsed.confidence >= 0.85);
   if (!isChallenged) {
@@ -1483,7 +1493,7 @@ ${skepticSchema}`;
       skepticStatus: 'confirmed',
       skepticNotes: skParsed.attack_on_chosen || 'Adversarial Skeptic tried to disprove this choice and found zero flaws.',
       engine: `${candidate.engine || 'Blind Jury'} + Skeptic✓ (${skProvider})`
-    }, question, lectureDigest, computedFacts);
+    }, question, skDigest, computedFacts, skBookPages);
   }
 
   // Normalize Skeptic's counter-proposal cleanly
@@ -1505,7 +1515,7 @@ ${skepticSchema}`;
       skepticStatus: 'confirmed',
       skepticNotes: skParsed.attack_on_chosen || 'Skeptic counter-check converged on the same answer.',
       engine: `${candidate.engine || 'Blind Jury'} + Skeptic✓ (${skProvider})`
-    }, question, lectureDigest, computedFacts);
+    }, question, skDigest, computedFacts, skBookPages);
   }
 
   // Supreme Court Tie-Break between Jury (cand) vs Skeptic (counterNorm)
@@ -1558,7 +1568,7 @@ Return strictly valid JSON validating the final winning answer (` + (question.qu
           ? `⚡ Skeptic Flip (${winner.provider})`
           : `${candidate.engine || 'Jury'} + Supreme✓ (${winner.provider})`,
         providerDiagnostics: diagnostics
-      }, question, lectureDigest, computedFacts);
+      }, question, skDigest, computedFacts, skBookPages);
     }
   }
 
@@ -1568,7 +1578,7 @@ Return strictly valid JSON validating the final winning answer (` + (question.qu
     lectureQuote: bestQuote,
     skepticStatus: 'challenged-unresolved',
     skepticNotes: `Skeptic challenged ${candText} -> ${String(counterNorm.selectedKey).toUpperCase()} (${skParsed.attack_on_chosen || ''}); Supreme tie-breaker timed out.`
-  }, question, lectureDigest, computedFacts);
+  }, question, skDigest, computedFacts, skBookPages);
 }
 
 // 7B. StudyPilot v4.5 Forensic Delta Auditor & Contrarian Evidence Falsifier
@@ -1591,14 +1601,15 @@ async function executeDeltaAuditChallenge(payload = {}) {
   const deadlineTs = Date.now() + 26000;
   const diagnostics = [];
   const slots = getProviderSlots(config);
+  const { effectiveDigest: deltaDigest } = await resolveEffectiveDigest(courseContext, question, lectureDigest);
   const options = Array.isArray(question.options) ? question.options : [];
   const optionsStr = options.length > 0
     ? options.map(o => `(${o.key}) ${o.cleanText}`).join('\n')
     : (Array.isArray(question.selectControls)
       ? question.selectControls.map(sc => `Row ${sc.index} ("${sc.prompt}"): [${sc.choices.map(c => c.text).join(', ')}]`).join('\n')
       : '(Short-answer prompt)');
-  const lectureBlock = lectureDigest
-    ? `\n=== RETRIEVED COURSE LECTURE / SLM REFERENCE EXCERPT ===\n${lectureDigest}\n`
+  const lectureBlock = deltaDigest
+    ? `\n=== RETRIEVED COURSE TEXTBOOK / LECTURE EXCERPT ===\n${deltaDigest}\n`
     : '';
   const priorLabel = question.questionType === 'select'
     ? JSON.stringify(priorPick.matches || priorPick.key || '')

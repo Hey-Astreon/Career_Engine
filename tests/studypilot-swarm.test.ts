@@ -3810,6 +3810,22 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         expect(callCount).toBe(2);
         expect(multiMark.selectedKey).toBe("a");
         expect(multiMark.proofGrade).toBe("PROVEN");
+
+        // Auditor.auditAnswer must preserve textbookPage & proofGrade for HUD p.XX rendering!
+        const auditor = require(path.resolve(process.cwd(), "studypilot/agent/auditor.js"));
+        const auditedSingle = auditor.auditAnswer(
+          {
+            id: "q_tb_1",
+            questionNumber: 1,
+            marks: 1,
+            questionText: "What is a fundamental component of Environmental Intelligence?",
+            options: [{ key: "a", cleanText: "Ecological Data" }, { key: "b", cleanText: "Office Furniture" }],
+          },
+          singlePass
+        );
+        expect(auditedSingle.textbookPage).toBe(129);
+        expect(auditedSingle.proofGrade).toBe("PROVEN");
+        expect(auditedSingle.lectureQuoteVerified).toBe(true);
       } finally {
         global.fetch = originalFetch;
       }

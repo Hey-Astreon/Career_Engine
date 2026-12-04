@@ -1167,17 +1167,19 @@
         const qLectureContext = ragByQNum[qNum] || '';
 
         if (activeHud) {
+          const ragTag = qLectureContext ? ' + RAG' : (bookStatus && bookStatus.available && bookStatus.match ? ` + ${bookStatus.match.code}` : '');
           activeHud.setState('solving', {
             total: currentQuestions.length,
             current: step + 1,
             questionNumber: q.questionNumber,
-            statusText: `Solving Q${q.questionNumber} (${q.marks || 1}m)${qLectureContext ? ' + RAG' : ''}...`
+            statusText: `Solving Q${q.questionNumber} (${q.marks || 1}m)${ragTag}...`
           });
         }
 
         const prevChoice = lastAttemptSelections ? (lastAttemptSelections[q.questionNumber] || lastAttemptSelections[q.id]) : null;
         const isMultiMarkOrHighStakes = Boolean(stakes.isHighStakes || (q.marks && q.marks >= 2));
-        const shouldAutoSkeptic = Boolean(stakes.isHighStakes && ((q.marks && q.marks >= 2) || !qLectureContext));
+        const hasBookOrRag = Boolean(qLectureContext || (bookStatus && bookStatus.available));
+        const shouldAutoSkeptic = Boolean(stakes.isHighStakes && ((q.marks && q.marks >= 2) || !hasBookOrRag));
         const scholarAns = await Scholar.solveQuestion(q, courseContext, {
           ...config,
           lectureDigest: qLectureContext,
@@ -1672,7 +1674,6 @@
             courseContext,
             candidate: currentAudit,
             lectureDigest: lectureCtx,
-            useWebGrounding: true,
             config: lastSolveState.config || {}
           })
         : null;
@@ -1707,6 +1708,7 @@
           proofGrade: nextAudit.proofGrade || 'VERIFIED',
           lectureQuote: nextAudit.lectureQuote || '',
           lectureQuoteVerified: Boolean(nextAudit.lectureQuoteVerified),
+          textbookPage: nextAudit.textbookPage || null,
           skepticStatus: nextAudit.skepticStatus || 'not-run',
           skepticNotes: nextAudit.skepticNotes || ''
         });

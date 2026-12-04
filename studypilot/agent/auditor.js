@@ -19,6 +19,7 @@
     return {
       lectureQuote: (candidateAnswer && candidateAnswer.lectureQuote) || '',
       lectureQuoteVerified: Boolean(candidateAnswer && candidateAnswer.lectureQuoteVerified),
+      textbookPage: (candidateAnswer && candidateAnswer.textbookPage) || null,
       symbolicVerified: Boolean(candidateAnswer && candidateAnswer.symbolicVerified),
       skepticStatus: (candidateAnswer && candidateAnswer.skepticStatus) || 'not-run',
       skepticNotes: (candidateAnswer && candidateAnswer.skepticNotes) || '',
@@ -308,7 +309,6 @@
       courseContext,
       candidate: auditResult,
       lectureDigest,
-      useWebGrounding: !lectureDigest,
       config
     });
     if (!challenged || challenged.failed) return auditResult;
