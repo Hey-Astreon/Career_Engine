@@ -601,7 +601,7 @@
       // clicking "Attempt quiz" / "Re-attempt quiz" pops up a "Start attempt" modal!
       // Poll up to 3.5 seconds for the modal to appear and auto-confirm it before any fallback submit.
       const startTime = Date.now();
-      const maxWaitMs = 3500;
+      const maxWaitMs = 2200;
 
       while (Date.now() - startTime < maxWaitMs) {
         await sleep(100);
@@ -622,20 +622,21 @@
         }
       }
 
-      // 4. Deferred form submission fallback ONLY if .click() threw OR link anchor didn't trigger navigation
-      if (!clickWorked) {
-        const form = directBtn.form || (typeof directBtn.closest === 'function' ? directBtn.closest('form') : null);
-        if (form) {
-          try {
-            if (typeof form.requestSubmit === 'function') {
-              form.requestSubmit(directBtn);
-            } else if (typeof form.submit === 'function') {
-              form.submit();
-            }
-          } catch (e) {}
-        } else if (directBtn.tagName === 'A' && directBtn.href && typeof window !== 'undefined') {
-          window.location.href = directBtn.href;
-        }
+      // 4. Non-modal form submission fallback: if 2.2s elapsed with no confirmation modal,
+      // explicitly submit the enclosing Moodle <form> (or follow <a href>) even if .click() returned without throwing.
+      const form = directBtn.form || (typeof directBtn.closest === 'function' ? directBtn.closest('form') : null);
+      if (form) {
+        try {
+          if (typeof form.requestSubmit === 'function') {
+            form.requestSubmit(directBtn);
+          } else if (typeof form.submit === 'function') {
+            form.submit();
+          }
+        } catch (e) {}
+      } else if (directBtn.tagName === 'A' && directBtn.href && typeof window !== 'undefined') {
+        window.location.href = directBtn.href;
+      } else if (!clickWorked && typeof directBtn.click === 'function') {
+        try { directBtn.click(); } catch (e) {}
       }
 
       return true;

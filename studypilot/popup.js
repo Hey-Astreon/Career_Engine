@@ -12,6 +12,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnLaunch = document.getElementById('btn-launch-hud');
   const btnSave = document.getElementById('btn-save');
   const statusEl = document.getElementById('save-status');
+  const booksStatusEl = document.getElementById('sp-books-status');
+
+  // 0. Display bundled Semester-III Textbook Library status
+  if (booksStatusEl && typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+    chrome.runtime.sendMessage({ action: 'GET_TEXTBOOK_STATUS' }, (res) => {
+      if (chrome.runtime.lastError || !res || !res.available || !Array.isArray(res.books) || res.books.length === 0) {
+        booksStatusEl.textContent = '📚 No bundled textbooks found (live RAG fallback active).';
+        return;
+      }
+      const totalPages = res.books.reduce((sum, b) => sum + (b.pageCount || 0), 0);
+      const codes = res.books.map((b) => b.code).join(', ');
+      booksStatusEl.textContent = `📚 ${res.books.length} Semester-III Books Ready (${totalPages}p): ${codes}`;
+    });
+  }
 
   // 1. Load preferences
   chrome.storage.sync.get(
@@ -42,6 +56,7 @@ document.addEventListener('DOMContentLoaded', () => {
               chrome.scripting.executeScript({
                 target: { tabId: activeTab.id },
                 files: [
+                  'knowledge/retriever.js',
                   'hud-ui.js',
                   'agent/scribe.js',
                   'agent/scholar.js',

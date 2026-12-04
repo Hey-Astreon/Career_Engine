@@ -1,13 +1,65 @@
 /**
- * Stride StudyPilot Background Service Worker (Manifest V3 — v4.0)
+ * Stride StudyPilot Background Service Worker (Manifest V3 — v6.0)
  * ----------------------------------------------------------------
- * Pure AI-First Architecture (Zero Hardcoded Quiz Cheatsheets / Regex Dictionaries):
- *  - Verified multi-family model roster across Groq, Google Gemini, NVIDIA NIM & Cerebras
- *  - Think-First JSON Protocol: forces step-by-step option evaluation BEFORE final answer commit
- *  - Stage 1 Parallel Blind Jury: two distinct model families solve independently without seeing each other
- *  - Stage 2 Devil's Advocate Arbiter: third neutral model critiques both proofs on genuine splits
- *  - Fails loudly (selectedKey: null, failed: true) rather than ever guessing option 'a' or regex heuristics
+ * Textbook-Grounded + Adaptive Cross-Family Verification Architecture:
+ *  - Bundled Semester-III PDF textbooks indexed in knowledge/*.json + BM25/phrase retriever
+ *  - 1-call Textbook-Grounded Primary Solve when verbatim quote verified + >=0.90 confidence
+ *  - Conditional 2nd-opinion cross-family Jury + Devil's Advocate Arbiter when unquoted, <0.90, or multi-mark
+ *  - Fails loudly (selectedKey: null, failed: true) rather than ever guessing option 'a'
  */
+
+if (typeof importScripts === 'function' && typeof StudyPilotRetriever === 'undefined') {
+  try {
+    importScripts('knowledge/retriever.js');
+  } catch (e) {
+    console.warn('[StudyPilot Background] Retriever importScripts skipped:', e && e.message);
+  }
+}
+
+function getStudyPilotRetriever() {
+  if (typeof StudyPilotRetriever !== 'undefined' && StudyPilotRetriever) return StudyPilotRetriever;
+  if (typeof require === 'function') {
+    try { return require('./knowledge/retriever.js'); } catch (e) {}
+  }
+  return null;
+}
+
+let textbookIndexCache = null;
+const textbookDataCache = new Map();
+
+async function loadTextbookIndex() {
+  if (textbookIndexCache) return textbookIndexCache;
+  if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function' && typeof fetch === 'function') {
+    try {
+      const res = await fetch(chrome.runtime.getURL('knowledge/index.json'));
+      if (res && res.ok) {
+        textbookIndexCache = await res.json();
+        return textbookIndexCache;
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
+async function loadCourseTextbook(courseContext) {
+  const idx = await loadTextbookIndex();
+  const retriever = getStudyPilotRetriever();
+  if (!idx || !Array.isArray(idx.books) || !retriever) return null;
+  const meta = retriever.matchBookMeta(courseContext, idx.books);
+  if (!meta || !meta.file) return null;
+  if (textbookDataCache.has(meta.code)) return textbookDataCache.get(meta.code);
+  if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function' && typeof fetch === 'function') {
+    try {
+      const res = await fetch(chrome.runtime.getURL(`knowledge/${meta.file}`));
+      if (res && res.ok) {
+        const book = await res.json();
+        textbookDataCache.set(meta.code, book);
+        return book;
+      }
+    } catch (e) {}
+  }
+  return null;
+}
 
 // 1. Runtime State & Verified Healthy Model Catalog
 let geminiQuotaExhaustedUntil = 0;
@@ -460,6 +512,7 @@ Return strictly valid JSON with keys in this exact order:
   "step_by_step_derivation": "Rigorous calculation, code trace, or textbook derivation reaching the exact answer.",
   "format_check": "Verify expected unit, port/protocol, case sensitivity, or concise phrasing.",
   "confidence": 0.96,
+  "textbook_page": null,
   "lecture_quote": "EXACT verbatim substring copied from Retrieved Course Lecture Excerpt that proves the answer, or 'NONE'",
   "summary": "1 concise sentence explaining the derivation.",
   "selectedKey": "<exact concise answer string or number committed AFTER derivation>"
@@ -485,6 +538,7 @@ Return strictly valid JSON with keys in this exact order:
 ${rowAnalysisEntries}
   },
   "confidence": 0.96,
+  "textbook_page": null,
   "lecture_quote": "EXACT verbatim substring copied from Retrieved Course Lecture Excerpt that proves the answer, or 'NONE'",
   "summary": "1-2 concise sentences summarizing the verified row matches.",
   "selectedMatches": {
@@ -503,6 +557,7 @@ ${optEvalEntries}
   },
   "trap_audit": "Verify you selected ALL true statements matching the question constraint and zero false distractors.",
   "confidence": 0.96,
+  "textbook_page": null,
   "lecture_quote": "EXACT verbatim substring copied from Retrieved Course Lecture Excerpt that proves the answer, or 'NONE'",
   "summary": "1-2 concise sentences explaining why this set of choices is strictly correct.",
   "alternateKey": "single most plausible backup letter",
@@ -521,6 +576,7 @@ ${optEvalEntries}
   },
   "trap_audit": "Check composite options ('Both X & Y', 'All of the above', 'None of the above'): if multiple statements evaluate TRUE above and a composite covers them, choose the composite! If asking NOT/INCORRECT, verify the single FALSE statement.",
   "confidence": 0.96,
+  "textbook_page": null,
   "lecture_quote": "EXACT verbatim substring copied from Retrieved Course Lecture Excerpt that proves the answer, or 'NONE'",
   "summary": "1-2 concise sentences justifying the final answer.",
   "alternateKey": "second-most plausible lowercase option letter",
@@ -553,11 +609,15 @@ function normalizeSolvedResult(parsed, question, fallbackEngine, providerName, m
   const summaryReason = parsed.summary || parsed.reasoning || parsed.decisive_reasoning || '';
   const analysisSnapshot = parsed.option_evaluations || parsed.row_analysis || parsed.step_by_step_derivation || null;
   const rawLectureQuote = parsed.lecture_quote || parsed.lecture_grounding || '';
+  const parsedPageNum = parsed.textbook_page !== undefined && parsed.textbook_page !== null && !Number.isNaN(Number(parsed.textbook_page))
+    ? Number(parsed.textbook_page)
+    : null;
   const fullProof = {
     domain_interpretation: parsed.domain_interpretation || '',
     analysis: analysisSnapshot,
     trap_audit: parsed.trap_audit || '',
     lecture_quote: rawLectureQuote,
+    textbook_page: parsedPageNum,
     summary: summaryReason
   };
 
@@ -571,6 +631,7 @@ function normalizeSolvedResult(parsed, question, fallbackEngine, providerName, m
       reasoning: summaryReason || `Solved dropdown matching via ${fallbackEngine}.`,
       confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.94,
       lectureQuote: /^none$/i.test(String(rawLectureQuote || '').trim()) ? '' : String(rawLectureQuote || '').trim(),
+      textbookPage: parsedPageNum,
       provider: providerName,
       modelName,
       engine: fallbackEngine,
@@ -587,6 +648,7 @@ function normalizeSolvedResult(parsed, question, fallbackEngine, providerName, m
       reasoning: summaryReason || `Solved short-answer via ${fallbackEngine}.`,
       confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.94,
       lectureQuote: /^none$/i.test(String(rawLectureQuote || '').trim()) ? '' : String(rawLectureQuote || '').trim(),
+      textbookPage: parsedPageNum,
       provider: providerName,
       modelName,
       engine: fallbackEngine,
@@ -621,6 +683,7 @@ function normalizeSolvedResult(parsed, question, fallbackEngine, providerName, m
       reasoning: summaryReason || `Verified multi-selection via ${fallbackEngine}.`,
       confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.95,
       lectureQuote: /^none$/i.test(String(rawLectureQuote || '').trim()) ? '' : String(rawLectureQuote || '').trim(),
+      textbookPage: parsedPageNum,
       provider: providerName,
       modelName,
       engine: fallbackEngine,
@@ -643,6 +706,7 @@ function normalizeSolvedResult(parsed, question, fallbackEngine, providerName, m
     reasoning: summaryReason || `Solved via ${fallbackEngine}.`,
     confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.95,
     lectureQuote: /^none$/i.test(String(rawLectureQuote || '').trim()) ? '' : String(rawLectureQuote || '').trim(),
+    textbookPage: parsedPageNum,
     provider: providerName,
     modelName,
     engine: fallbackEngine,
@@ -691,7 +755,7 @@ function isResultDisproven(result, question, excludedTexts) {
 }
 
 // 6. Resilient Raw Model Network Caller
-async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt, apiKey, timeoutMs = 10000, diagnostics = [], useWebGrounding = false }) {
+async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt, apiKey, timeoutMs = 10000, diagnostics = [] }) {
   if (!apiKey) return null;
   if (isModelOnCooldown(provider, modelName)) {
     diagnostics.push(`${provider}/${modelName}:cooldown`);
@@ -706,17 +770,10 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
     if (provider === 'gemini' || provider === 'gemini-lite') {
       url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
       const combinedPrompt = systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt;
-      // Gemini Search Grounding does not allow responseMimeType=application/json simultaneously
-      bodyObj = useWebGrounding && provider === 'gemini'
-        ? {
-            contents: [{ parts: [{ text: combinedPrompt }] }],
-            tools: [{ google_search: {} }],
-            generationConfig: { temperature: 0.0 }
-          }
-        : {
-            contents: [{ parts: [{ text: combinedPrompt }] }],
-            generationConfig: { responseMimeType: 'application/json', temperature: 0.0 }
-          };
+      bodyObj = {
+        contents: [{ parts: [{ text: combinedPrompt }] }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.0 }
+      };
     } else if (provider === 'cerebras') {
       url = 'https://api.cerebras.ai/v1/chat/completions';
       headers['Authorization'] = `Bearer ${apiKey}`;
@@ -949,7 +1006,7 @@ Trap Check: ${proof.trap_audit || 'N/A'}
 Summary: ${juror.reasoning || ''}`;
 }
 
-function attachProofMetadata(result, question, lectureDigest = '', symbolicFacts = '') {
+function attachProofMetadata(result, question, lectureDigest = '', symbolicFacts = '', topBookPages = []) {
   if (!result || result.failed) return result;
   const qCheck = verifyQuoteGrounded(result.lectureQuote || (result.proof && result.proof.lecture_quote) || '', lectureDigest);
   const lectureQuote = qCheck.verified ? qCheck.quote : '';
@@ -957,8 +1014,24 @@ function attachProofMetadata(result, question, lectureDigest = '', symbolicFacts
   const symbolicVerified = Boolean(symbolicFacts && symbolicFacts.length > 0);
   const skepticStatus = result.skepticStatus || 'not-run';
 
+  let textbookPage = result.textbookPage || (result.proof && result.proof.textbook_page) || null;
+  if (!textbookPage && lectureQuote && lectureDigest) {
+    const idx = lectureDigest.toLowerCase().indexOf(lectureQuote.slice(0, 32).toLowerCase());
+    if (idx !== -1) {
+      const prefix = lectureDigest.slice(Math.max(0, idx - 180), idx);
+      const pageMatches = prefix.match(/\[Textbook p\.(\d+)\]/g);
+      if (pageMatches && pageMatches.length > 0) {
+        const last = pageMatches[pageMatches.length - 1].match(/\d+/);
+        if (last) textbookPage = Number(last[0]);
+      }
+    }
+  }
+  if (!textbookPage && lectureQuoteVerified && Array.isArray(topBookPages) && topBookPages.length > 0) {
+    textbookPage = topBookPages[0];
+  }
+
   const hasWeakSignal = result.juryQuality === 'same-family' ||
-    result.juryQuality === 'single-frontier' ||
+    (result.juryQuality === 'single-frontier' && !lectureQuoteVerified && !symbolicVerified) ||
     result.councilOutcome === 'split-keep-primary' ||
     skepticStatus === 'challenged-unresolved';
 
@@ -973,6 +1046,7 @@ function attachProofMetadata(result, question, lectureDigest = '', symbolicFacts
     ...result,
     lectureQuote,
     lectureQuoteVerified,
+    textbookPage,
     symbolicVerified,
     skepticStatus,
     proofGrade
@@ -989,6 +1063,27 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     return { failed: true, selectedKey: null, confidence: 0, reasoning: 'Missing question payload.', engine: 'AI Cascade Unavailable' };
   }
 
+  // Textbook-First Retrieval: auto-query bundled Semester-III PDF textbook when available
+  let effectiveDigest = (userConfig && userConfig.lectureDigest) || '';
+  let textbookMeta = null;
+  let topBookPages = [];
+  try {
+    const book = await loadCourseTextbook(courseContext);
+    const retriever = getStudyPilotRetriever();
+    if (book && Array.isArray(book.chunks) && retriever) {
+      textbookMeta = { code: book.code, title: book.title, pageCount: book.pageCount };
+      const retrieved = retriever.retrieveTextbookContext(book.chunks, question, 3400);
+      if (retrieved && retrieved.contextText) {
+        topBookPages = retrieved.topPages || [];
+        effectiveDigest = effectiveDigest
+          ? `${retrieved.contextText}\n\n${effectiveDigest}`.slice(0, 4200)
+          : retrieved.contextText;
+      }
+    }
+  } catch (e) {}
+
+  const effectiveConfig = { ...userConfig, lectureDigest: effectiveDigest };
+
   const optionsPayload = options.map(o => ({ key: o.key, text: o.cleanText }));
   const optionsStr = optionsPayload.length > 0
     ? optionsPayload.map(o => `(${o.key}) ${o.text}${isOptionTextExcluded(o.text, excludedTexts) ? ' [CONFIRMED WRONG BY LMS GRADING — STRICTLY DO NOT PICK]' : ''}`).join('\n')
@@ -998,17 +1093,17 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     : '';
 
   const diagnostics = [];
-  const slots = getProviderSlots(userConfig);
+  const slots = getProviderSlots(effectiveConfig);
   const symbolicFacts = runSymbolicVerificationChecks(question);
-  const prompt = buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, userConfig);
-  const blindSystem = 'You are an elite university subject-matter expert solving an academic exam from first principles. Output strictly valid JSON matching the requested schema, completing step-by-step option analysis BEFORE committing to the final answer field at the end.';
+  const prompt = buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, effectiveConfig);
+  const blindSystem = 'You are an elite university subject-matter expert solving an academic exam from first principles and provided textbook excerpts. Output strictly valid JSON matching the requested schema, completing step-by-step option analysis BEFORE committing to the final answer field at the end.';
 
-  // Stage 1: Parallel Blind Independent Jury across two distinct model families (zero sycophancy bias!)
+  // Stage 1: Textbook-First 1-Call Primary Solve
   const slotA = slots[0] || null;
   const slotB = slots[1] || null;
 
-  // Weight-First Quota Protection: on multi-mark high-stakes questions, wait up to 12.5s for Frontier cooldown rather than degrading to same-family!
-  if (userConfig && userConfig.isHighStakes && slotA) {
+  // Weight-First Quota Protection: on multi-mark high-stakes questions, wait briefly for Frontier cooldown
+  if (effectiveConfig && effectiveConfig.isHighStakes && slotA) {
     const soonestWait = getSoonestCooldownMs(slotA);
     const maxPatienceMs = isWeighted ? 12500 : 4500;
     if (soonestWait > 0 && soonestWait <= maxPatienceMs && Date.now() + soonestWait + 12000 < deadlineTs) {
@@ -1016,57 +1111,18 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     }
   }
 
-  const [resA, resB] = await Promise.all([
-    solveViaSlot(slotA, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs),
-    solveViaSlot(slotB, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs)
-  ]);
+  let jurorA = await solveViaSlot(slotA, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs);
 
-  let jurorA = resA;
-  let jurorB = resB;
-
-  const findReplacementJuror = async (existingJuror) => {
-    const existingFamily = getModelFamily(existingJuror.provider);
-    // Pass 1: strictly prefer a DIFFERENT provider family (e.g. NVIDIA / Cerebras / Groq over same-family Gemini-Lite)
-    for (let sIdx = 2; sIdx < slots.length; sIdx++) {
-      const candidateSlot = slots[sIdx];
-      if (!candidateSlot || getModelFamily(candidateSlot.provider) === existingFamily) continue;
-      const cap = candidateSlot.provider === 'nvidia' ? 1 : 2;
-      const hit = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, cap);
-      if (hit) return hit;
-    }
-    // Pass 2: if every cross-family slot failed/timed out, allow distinct model tier (e.g. gemini-lite)
-    for (let sIdx = 2; sIdx < slots.length; sIdx++) {
-      const candidateSlot = slots[sIdx];
-      if (!candidateSlot || candidateSlot.provider === existingJuror.provider) continue;
-      const hit = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, 2);
-      if (hit) return hit;
-    }
-    return null;
-  };
-
-  if (jurorA && !jurorB && Date.now() + 2500 < deadlineTs) {
-    jurorB = await findReplacementJuror(jurorA);
-  } else if (!jurorA && jurorB && Date.now() + 2500 < deadlineTs) {
-    jurorA = await findReplacementJuror(jurorB);
-  }
-
-  // If BOTH primary Frontier slots (e.g. Groq 429 & Gemini 503/429) failed simultaneously,
-  // sweep ALL remaining slots (NVIDIA, Cerebras, Gemini-Lite) BEFORE giving up!
-  if (!jurorA && !jurorB && Date.now() + 2500 < deadlineTs) {
-    const remainingSlots = slots.slice(2);
-    if (remainingSlots.length > 0) {
-      const backupHit = await runFirstAvailableProvider(remainingSlots, blindSystem, prompt, diagnostics, [], deadlineTs, question, excludedTexts);
-      if (backupHit && backupHit.normalized) {
-        jurorA = backupHit.normalized;
-        if (Date.now() + 2500 < deadlineTs) {
-          jurorB = await findReplacementJuror(jurorA);
-        }
-      }
+  // If Primary Slot A failed (429/503/timeout), sweep remaining slots cleanly
+  if (!jurorA && slots.length > 1 && Date.now() + 2500 < deadlineTs) {
+    const backupHit = await runFirstAvailableProvider(slots.slice(1), blindSystem, prompt, diagnostics, [], deadlineTs, question, excludedTexts);
+    if (backupHit && backupHit.normalized) {
+      jurorA = backupHit.normalized;
     }
   }
 
   // If rate-limited (429/cooldown) with budget left, wait out the shortest Retry-After burst and recover cleanly
-  if (!jurorA && !jurorB && diagnostics.some(d => d.endsWith(':429') || d.endsWith(':cooldown'))) {
+  if (!jurorA && diagnostics.some(d => d.endsWith(':429') || d.endsWith(':cooldown'))) {
     const soonestAny = slots.reduce((best, s) => Math.min(best, getSoonestCooldownMs(s)), Infinity);
     if (Number.isFinite(soonestAny) && soonestAny > 0 && soonestAny <= 16000 && Date.now() + soonestAny + 6000 < deadlineTs) {
       await new Promise(r => setTimeout(r, soonestAny + 250));
@@ -1078,9 +1134,9 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
   }
 
   // Strictly handle constrained retry if ALL returned picks were empirically disproven on retries
-  if (!jurorA && !jurorB && excludedTexts.length > 0 && Date.now() + 3000 < deadlineTs) {
+  if (!jurorA && excludedTexts.length > 0 && Date.now() + 3000 < deadlineTs) {
     const strictPrompt = buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, {
-      ...userConfig,
+      ...effectiveConfig,
       strictExclusionNotice: `All prior model attempts chose an option ALREADY CONFIRMED WRONG (${excludedTexts.join(', ')}). Evaluate ONLY the remaining valid options cleanly.`
     });
     const constrained = await runFirstAvailableProvider(slots, blindSystem, strictPrompt, diagnostics, [], deadlineTs, question, excludedTexts);
@@ -1090,7 +1146,7 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
   }
 
   // All live cloud providers failed -> fail loudly! NEVER guess option 'a' or static regex trivia!
-  if (!jurorA && !jurorB) {
+  if (!jurorA) {
     return {
       failed: true,
       selectedKey: null,
@@ -1105,22 +1161,68 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
 
   const finishSolve = async (winnerObj) => {
     let resolved = winnerObj;
-    const lectureText = (userConfig && userConfig.lectureDigest) || '';
-    const shouldSkeptic = Boolean(userConfig && userConfig.runSkepticAudit && Date.now() + 3500 < deadlineTs);
+    const shouldSkeptic = Boolean(effectiveConfig && effectiveConfig.runSkepticAudit && Date.now() + 3500 < deadlineTs);
     if (shouldSkeptic && resolved && !resolved.failed) {
       resolved = await executeSkepticAudit({
         question,
         courseContext,
         candidate: resolved,
-        lectureDigest: lectureText,
+        lectureDigest: effectiveDigest,
         symbolicFacts,
         excludedOptionTexts: excludedTexts,
-        useWebGrounding: !lectureText,
-        config: userConfig
+        config: effectiveConfig
       }, deadlineTs);
     }
-    return attachProofMetadata(resolved, question, lectureText, symbolicFacts);
+    const attached = attachProofMetadata(resolved, question, effectiveDigest, symbolicFacts, topBookPages);
+    if (textbookMeta) {
+      attached.textbookCode = textbookMeta.code;
+    }
+    return attached;
   };
+
+  // Check if 1-call Textbook-Grounded Primary Solve is already PROVEN & high-confidence
+  const primaryQuoteCheck = verifyQuoteGrounded(
+    jurorA.lectureQuote || (jurorA.proof && jurorA.proof.lecture_quote) || '',
+    effectiveDigest
+  );
+  const primaryConf = typeof jurorA.confidence === 'number' ? jurorA.confidence : 0;
+  const needsCrossCheck = !primaryQuoteCheck.verified || primaryConf < 0.90 || isWeighted || Boolean(effectiveConfig && effectiveConfig.forceJury);
+
+  if (!needsCrossCheck) {
+    jurorA.councilOutcome = 'textbook-proven';
+    jurorA.juryQuality = 'textbook-proven';
+    jurorA.engine = `Textbook-Grounded (${jurorA.provider})`;
+    jurorA.providerDiagnostics = diagnostics;
+    return finishSolve(jurorA);
+  }
+
+  // Conditional 2nd-opinion cross-family verification when unquoted, borderline (<0.90), or multi-mark
+  const findReplacementJuror = async (existingJuror) => {
+    const existingFamily = getModelFamily(existingJuror.provider);
+    if (slotB && getModelFamily(slotB.provider) !== existingFamily) {
+      const hitB = await solveViaSlot(slotB, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs);
+      if (hitB) return hitB;
+    }
+    for (let sIdx = 1; sIdx < slots.length; sIdx++) {
+      const candidateSlot = slots[sIdx];
+      if (!candidateSlot || getModelFamily(candidateSlot.provider) === existingFamily) continue;
+      const cap = candidateSlot.provider === 'nvidia' ? 1 : 2;
+      const hit = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, cap);
+      if (hit) return hit;
+    }
+    for (let sIdx = 1; sIdx < slots.length; sIdx++) {
+      const candidateSlot = slots[sIdx];
+      if (!candidateSlot || candidateSlot.provider === existingJuror.provider) continue;
+      const hit = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, 2);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  let jurorB = null;
+  if (Date.now() + 2500 < deadlineTs) {
+    jurorB = await findReplacementJuror(jurorA);
+  }
 
   // Only one provider family responded
   if (jurorA && !jurorB) {
@@ -1159,8 +1261,8 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
 
   // Stage 2: Disagreement Detected! Independent 3rd-Model Devil's Advocate Arbiter critiques BOTH blind proofs!
   if (Date.now() + 2500 < deadlineTs) {
-    const lectureBlock = userConfig && userConfig.lectureDigest
-      ? `\nCOURSE LECTURE EXCERPT:\n${userConfig.lectureDigest}\n`
+    const lectureBlock = effectiveDigest
+      ? `\nCOURSE TEXTBOOK / LECTURE EXCERPT:\n${effectiveDigest}\n`
       : '';
     const proofA = formatProofForDebate('CASE A', jurorA, question);
     const proofB = formatProofForDebate('CASE B', jurorB, question);
@@ -1354,7 +1456,7 @@ ${skepticSchema}`;
 
   const skepticSys = 'You are an Adversarial Academic Skeptic. Your job is to expose hidden errors even when prior AI models agreed. Return strictly valid JSON.';
   const excludeCand = candidate.provider && candidate.modelName ? [{ provider: candidate.provider, modelName: candidate.modelName }] : [];
-  const skHit = await runFirstAvailableProvider(slots, skepticSys, skepticPrompt, diagnostics, excludeCand, deadlineTs, null, [], { useWebGrounding });
+  const skHit = await runFirstAvailableProvider(slots, skepticSys, skepticPrompt, diagnostics, excludeCand, deadlineTs, null, [], {});
   const skParsed = skHit && (skHit.parsed || (skHit.raw && skHit.raw.parsed));
 
   if (!skParsed) {
@@ -1705,6 +1807,29 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onConnect)
 
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    if (request.action === 'GET_TEXTBOOK_STATUS') {
+      (async () => {
+        const idx = await loadTextbookIndex();
+        const retriever = getStudyPilotRetriever();
+        const books = (idx && Array.isArray(idx.books)) ? idx.books : [];
+        if (request.courseContext && retriever) {
+          const match = retriever.matchBookMeta(request.courseContext, books);
+          sendResponse({
+            available: Boolean(match),
+            match: match ? { code: match.code, title: match.title, pageCount: match.pageCount, chunkCount: match.chunkCount } : null,
+            booksCount: books.length
+          });
+          return;
+        }
+        sendResponse({
+          available: books.length > 0,
+          books: books.map((b) => ({ code: b.code, title: b.title, pageCount: b.pageCount, chunkCount: b.chunkCount })),
+          booksCount: books.length
+        });
+      })().catch(() => sendResponse({ available: false, books: [], booksCount: 0 }));
+      return true;
+    }
+
     if (request.action === 'GET_SHADOW_CSS') {
       fetch(chrome.runtime.getURL('hud.shadow.css'))
         .then((r) => r.text())
@@ -1749,6 +1874,8 @@ if (typeof module !== 'undefined' && module.exports) {
     buildSubjectPrompt,
     runSymbolicVerificationChecks,
     verifyQuoteGrounded,
+    loadTextbookIndex,
+    loadCourseTextbook,
     executeBackgroundAiSolve,
     executeDeltaAuditChallenge,
     executeSkepticAudit,

@@ -79,7 +79,8 @@
     {
       "resources": [
         "hud.shadow.css",
-        "icons/*"
+        "icons/*",
+        "knowledge/*.json"
       ],
       "matches": [
         "<all_urls>"

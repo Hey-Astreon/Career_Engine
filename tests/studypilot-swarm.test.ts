@@ -3712,4 +3712,139 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       }
     });
   });
+
+  describe("StudyPilot v6.0 Textbook-Grounded Core & Runtime Fixes", () => {
+    it("retrieves relevant passages & page numbers from real indexed CSE433 textbook JSON", async () => {
+      const fs = await import("node:fs");
+      const path = await import("node:path");
+      const retriever = require(path.resolve(process.cwd(), "studypilot/knowledge/retriever.js"));
+      const indexJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "studypilot/knowledge/index.json"), "utf8"));
+      expect(indexJson.books.length).toBe(5);
+
+      const matched = retriever.matchBookMeta("Green computing (CSE433)-Semester III > #Module 2", indexJson.books);
+      expect(matched).toBeTruthy();
+      expect(matched.code).toBe("CSE433");
+
+      const cse433 = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "studypilot/knowledge/cse433.json"), "utf8"));
+      const res = retriever.retrieveTextbookContext(cse433.chunks, {
+        questionText: "What is a fundamental component of Environmental Intelligence?",
+        options: [
+          { cleanText: "Ecological Data" },
+          { cleanText: "Data Centers" },
+          { cleanText: "Sustainable Resources" },
+          { cleanText: "Artificial Intelligence" },
+        ],
+      });
+      expect(res.chunkCount).toBeGreaterThan(0);
+      expect(res.topPages.length).toBeGreaterThan(0);
+      expect(res.contextText).toContain("[Textbook p.");
+      expect(res.contextText.toLowerCase()).toContain("environmental intelligence");
+    });
+
+    it("solves in 1 LLM call when textbook quote is verified & confidence >= 0.90 on 1-mark question, and escalates to 2nd opinion when multi-mark", async () => {
+      const path = await import("node:path");
+      const bg = require(path.resolve(process.cwd(), "studypilot/background.js"));
+      const originalFetch = global.fetch;
+
+      const textbookExcerpt = "[Textbook p.129]\nEnvironmental Intelligence relies on gathering and analyzing Ecological Data to guide sustainable enterprise decisions.";
+      let callCount = 0;
+      global.fetch = (async (url: string) => {
+        callCount++;
+        const isGroq = String(url).includes("groq.com");
+        const payload = {
+          domain_interpretation: "CSE433 Green Computing",
+          option_evaluations: { a: "TRUE per textbook p.129", b: "FALSE" },
+          trap_audit: "No trap",
+          confidence: 0.97,
+          textbook_page: 129,
+          lecture_quote: "Environmental Intelligence relies on gathering and analyzing Ecological Data",
+          summary: "Textbook p.129 explicitly states Environmental Intelligence relies on Ecological Data.",
+          selectedKey: "a",
+        };
+        if (isGroq) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ choices: [{ message: { content: JSON.stringify(payload) } }] }),
+          } as any;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] }),
+        } as any;
+      }) as any;
+
+      try {
+        // 1-mark + quote-verified -> strictly 1 LLM call!
+        const singlePass = await bg.executeBackgroundAiSolve(
+          {
+            id: "q_tb_1",
+            questionNumber: 1,
+            marks: 1,
+            questionText: "What is a fundamental component of Environmental Intelligence?",
+            options: [{ key: "a", cleanText: "Ecological Data" }, { key: "b", cleanText: "Office Furniture" }],
+          },
+          "Green computing (CSE433)",
+          { groqApiKey: "test-groq", geminiApiKey: "test-gemini", lectureDigest: textbookExcerpt }
+        );
+        expect(callCount).toBe(1);
+        expect(singlePass.selectedKey).toBe("a");
+        expect(singlePass.proofGrade).toBe("PROVEN");
+        expect(singlePass.textbookPage).toBe(129);
+        expect(singlePass.engine).toContain("Textbook-Grounded");
+
+        // Multi-mark (4 marks) -> escalates to 2nd opinion even with quote!
+        callCount = 0;
+        const multiMark = await bg.executeBackgroundAiSolve(
+          {
+            id: "q_tb_4m",
+            questionNumber: 2,
+            marks: 4,
+            questionText: "What is a fundamental component of Environmental Intelligence?",
+            options: [{ key: "a", cleanText: "Ecological Data" }, { key: "b", cleanText: "Office Furniture" }],
+          },
+          "Green computing (CSE433)",
+          { groqApiKey: "test-groq", geminiApiKey: "test-gemini", lectureDigest: textbookExcerpt }
+        );
+        expect(callCount).toBe(2);
+        expect(multiMark.selectedKey).toBe("a");
+        expect(multiMark.proofGrade).toBe("PROVEN");
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it("submits non-modal Moodle Re-attempt <form> via requestSubmit when no confirmation modal opens", async () => {
+      const path = await import("node:path");
+      const sentry = require(path.resolve(process.cwd(), "studypilot/agent/sentry.js"));
+      let submitted = false;
+      const formObj = {
+        tagName: "FORM",
+        requestSubmit: () => { submitted = true; },
+        submit: () => { submitted = true; },
+      };
+      const reattemptBtn = {
+        tagName: "BUTTON",
+        type: "submit",
+        innerText: "Re-attempt quiz",
+        textContent: "Re-attempt quiz",
+        form: formObj,
+        closest: () => formObj,
+        focus: () => {},
+        dispatchEvent: () => true,
+        click: () => {}, // Simulates click that doesn't navigate in headless/YUI
+      };
+      const mockDoc = {
+        querySelectorAll: (sel: string) => {
+          if (sel.includes("button") || sel.includes("input")) return [reattemptBtn];
+          return [];
+        },
+        querySelector: () => null,
+      };
+      const ok = await sentry.clickAttemptQuiz(mockDoc);
+      expect(ok).toBe(true);
+      expect(submitted).toBe(true);
+    });
+  });
 });

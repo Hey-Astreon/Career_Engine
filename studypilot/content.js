@@ -42,6 +42,62 @@
     }
   }
 
+  function evaluatePauseState(attemptsHistory = {}, stakes = {}) {
+    const attempts = Array.isArray(attemptsHistory.attempts) ? attemptsHistory.attempts : [];
+    const isPractice = !stakes || !stakes.isHighStakes;
+    const isStagnantScore = isPractice
+      ? ((attemptsHistory.consecutiveStagnantCount || 0) >= 4)
+      : ((attemptsHistory.consecutiveStagnantCount || 0) >= 1);
+    const hasConsecutiveZeros = isPractice
+      ? (attemptsHistory.consecutiveZeroCount || 0) >= 3
+      : (attemptsHistory.consecutiveZeroCount || 0) >= 1;
+    const isMastermindDeltaTest = (attempts.length === 2 || attempts.length === 3) &&
+      (attemptsHistory.bestScore || 0) > 0 &&
+      isPractice;
+    const hasScoreRegressed = !isMastermindDeltaTest &&
+      Boolean(attemptsHistory.scoreRegressed) &&
+      attempts.length >= 4;
+    const isExceededPracticeAttempts = isPractice && attempts.length >= 6;
+    const shouldPause = isPractice
+      ? (isStagnantScore || hasScoreRegressed || hasConsecutiveZeros || isExceededPracticeAttempts)
+      : Boolean(attemptsHistory.consecutiveStagnantCount >= 1 || hasConsecutiveZeros);
+    return {
+      shouldPause,
+      isStagnantScore,
+      hasConsecutiveZeros,
+      isMastermindDeltaTest,
+      hasScoreRegressed,
+      isExceededPracticeAttempts
+    };
+  }
+
+  async function queryTextbookStatus(courseCtx) {
+    if (!courseCtx || typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') {
+      return { available: false, match: null };
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) { settled = true; resolve({ available: false, match: null }); }
+      }, 1500);
+      try {
+        chrome.runtime.sendMessage({ action: 'GET_TEXTBOOK_STATUS', courseContext: courseCtx }, (res) => {
+          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          if (chrome.runtime.lastError || !res) {
+            resolve({ available: false, match: null });
+          } else {
+            resolve(res);
+          }
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        if (!settled) { settled = true; resolve({ available: false, match: null }); }
+      }
+    });
+  }
+
   // Course Knowledge Store (Zero-Slop Lecture RAG persisted in chrome.storage.local with localStorage fallback)
   async function saveLectureDigestToKB(digestRecord) {
     if (!digestRecord || !digestRecord.courseKey || !digestRecord.digest) return false;
@@ -511,8 +567,29 @@
       // Harvest Course Lecture / Study Material text into persistent local Knowledge Base for Quiz grounding
       if ((currentPageMode === 'lecture-page' || currentPageMode === 'resource-page') &&
           typeof Scribe.extractLectureDigest === 'function') {
-        const digestRecord = Scribe.extractLectureDigest(document);
-        if (digestRecord) {
+        let digestRecord = Scribe.extractLectureDigest(document);
+        // If outer Moodle frame is a thin stub (< 180 chars), inspect same-origin embedded iframes cleanly
+        if (!digestRecord || !digestRecord.digest || digestRecord.digest.length < 180) {
+          const iframes = document.querySelectorAll('iframe');
+          for (let i = 0; i < iframes.length; i++) {
+            try {
+              const iDoc = iframes[i].contentDocument;
+              if (iDoc && iDoc.body) {
+                const iframeDigest = Scribe.extractLectureDigest(iDoc);
+                if (iframeDigest && iframeDigest.digest && iframeDigest.digest.length >= 180) {
+                  digestRecord = {
+                    ...iframeDigest,
+                    courseKey: (digestRecord && digestRecord.courseKey) || iframeDigest.courseKey,
+                    sectionCode: (digestRecord && digestRecord.sectionCode) || iframeDigest.sectionCode,
+                    activityTitle: (digestRecord && digestRecord.activityTitle) || iframeDigest.activityTitle
+                  };
+                  break;
+                }
+              }
+            } catch (e) {}
+          }
+        }
+        if (digestRecord && digestRecord.digest && digestRecord.digest.length >= 120) {
           saveLectureDigestToKB(digestRecord).catch(() => {});
         }
       }
@@ -552,6 +629,7 @@
       }
     }
 
+    const pauseEval = evaluatePauseState(attemptsHistory, stakes);
     if (activeHud) {
       activeHud.updateScanResult({
         courseTitle: courseContext,
@@ -567,20 +645,36 @@
         hasAttemptBtn,
         hasModalStartBtn,
         stakes,
-        isStagnant: attemptsHistory.isStagnant || attemptsHistory.consecutiveStagnantCount >= 1 || Boolean(attemptsHistory.scoreRegressed) || (attemptsHistory.consecutiveZeroCount || 0) >= 1 || attemptsHistory.attempts.length >= 6,
+        isStagnant: pauseEval.shouldPause,
         attemptsCount: attemptsHistory.attempts.length
       });
     }
 
-    // Proactively index any unvisited lectures in this module while idle on quiz-view (before attempt starts!)
-    if (currentPageMode === 'quiz-view' && curriculumPlan && Array.isArray(curriculumPlan.items) && curriculumPlan.items.length > 0) {
-      harvestMissingModuleLectures(Scribe, courseContext, curriculumPlan, window.location.href, { timeoutMs: 8000 })
-        .then((ragStatus) => {
-          if (activeHud && ragStatus && ragStatus.totalTargets > 0 && typeof activeHud.updateRagStatus === 'function') {
-            activeHud.updateRagStatus({ cached: ragStatus.cachedCount, total: ragStatus.totalTargets, newlySynced: ragStatus.newlySynced });
+    // Check bundled official Textbook first; skip heavy 24-URL AMIGO scraping when bundled book covers this course
+    if (currentPageMode === 'quiz-view' || currentPageMode === 'quiz-attempt') {
+      queryTextbookStatus(courseContext).then((bookStatus) => {
+        if (bookStatus && bookStatus.available && bookStatus.match) {
+          if (activeHud && typeof activeHud.updateRagStatus === 'function') {
+            activeHud.updateRagStatus({
+              bookCode: bookStatus.match.code,
+              bookPages: bookStatus.match.pageCount,
+              cached: bookStatus.match.pageCount,
+              total: bookStatus.match.pageCount,
+              newlySynced: 0
+            });
           }
-        })
-        .catch(() => {});
+          return;
+        }
+        if (currentPageMode === 'quiz-view' && curriculumPlan && Array.isArray(curriculumPlan.items) && curriculumPlan.items.length > 0) {
+          harvestMissingModuleLectures(Scribe, courseContext, curriculumPlan, window.location.href, { timeoutMs: 8000 })
+            .then((ragStatus) => {
+              if (activeHud && ragStatus && ragStatus.totalTargets > 0 && typeof activeHud.updateRagStatus === 'function') {
+                activeHud.updateRagStatus({ cached: ragStatus.cachedCount, total: ragStatus.totalTargets, newlySynced: ragStatus.newlySynced });
+              }
+            })
+            .catch(() => {});
+        }
+      }).catch(() => {});
     }
 
     // Auto-advance checks if configured
@@ -712,42 +806,17 @@
             return; // STRICTLY STOP: Never auto-click attemptBtn on a passed high-stakes assessment!
           }
 
-          // Subcase C0.5: STAGNATION / REGRESSION / CONSECUTIVE-ZERO CIRCUIT BREAKER
-          // For HIGH-STAKES: halt if any stagnation detected (scores not improving).
-          // For PRACTICE: halt on ANY of these safety conditions —
-          //   (1) Stagnation: requires >= 2 consecutive stagnant transitions (3 equal attempts in a row),
-          //       so Mastermind gets a chance to test alternative options on Attempt 2/3.
-          //   (2) Consecutive Zeros: on unlimited practice quizzes, allow up to 3 attempts to prune options;
-          //       halt only if 3 or more consecutive attempts score 0% (>= 3).
-          //   (3) Score Regression: On Attempt 2 of a practice quiz, dropping from a partial score to 0%
-          //       is an intentional Mastermind single-variable delta hypothesis test!
-          //       Under Mastermind Rule B, this drop mathematically isolates the 100% vector for Attempt 3.
-          //       Do NOT pause on Attempt 2! Only pause on regression if attempts >= 3 and score still regressed.
-          //   (4) Cap: Exceeded 6 practice attempts without perfection.
-          const isPractice = !stakes.isHighStakes;
-          const isStagnantScore = isPractice
-            ? ((attemptsHistory.consecutiveStagnantCount || 0) >= 4)
-            : ((attemptsHistory.consecutiveStagnantCount || 0) >= 1);
-          const hasConsecutiveZeros = isPractice
-            ? (attemptsHistory.consecutiveZeroCount || 0) >= 3
-            : (attemptsHistory.consecutiveZeroCount || 0) >= 1;
-          const isMastermindDeltaTest = (attemptsHistory.attempts.length === 2 || attemptsHistory.attempts.length === 3) && 
-                                        attemptsHistory.bestScore > 0 && 
-                                        isPractice;
-          const hasScoreRegressed = !isMastermindDeltaTest && 
-                                    !!attemptsHistory.scoreRegressed && 
-                                    attemptsHistory.attempts.length >= 4;
-          const isExceededPracticeAttempts = attemptsHistory.attempts.length >= 6;
+          // Subcase C0.5: STAGNATION / REGRESSION / CONSECUTIVE-ZERO CIRCUIT BREAKER (Unified via evaluatePauseState)
+          const pauseState = evaluatePauseState(attemptsHistory, stakes);
+          const {
+            shouldPause,
+            isStagnantScore,
+            hasConsecutiveZeros,
+            isMastermindDeltaTest,
+            hasScoreRegressed
+          } = pauseState;
 
-          // Combined safety gate for practice quizzes
-          const shouldPausePractice = !stakes.isHighStakes && (
-            isStagnantScore ||
-            hasScoreRegressed ||
-            hasConsecutiveZeros ||
-            isExceededPracticeAttempts
-          );
-
-          if (gradeInfo.hasGrade && !gradeInfo.isPerfect && (stakes.isHighStakes ? (attemptsHistory.consecutiveStagnantCount >= 1) : shouldPausePractice)) {
+          if (gradeInfo.hasGrade && !gradeInfo.isPerfect && shouldPause) {
             const latestScoreDisplay = attemptsHistory.lastAttempt ? attemptsHistory.lastAttempt.score : gradeInfo.score;
             const reason = stakes.isHighStakes
               ? `Stagnant Score`
@@ -960,18 +1029,33 @@
     const lastAttemptSelections = pastAttempts.length > 0 ? pastAttempts[pastAttempts.length - 1].selections : null;
 
     try {
-      // Phase 0: Pre-Solve Autonomous Module RAG Sync & Per-Question Knowledge Indexing
-      if (activeHud) {
-        activeHud.setState('solving', {
-          total: currentQuestions.length,
-          current: 0,
-          statusText: 'Syncing module lectures into StudyPilot Knowledge Vault...'
-        });
+      // Phase 0: Textbook-First Knowledge Check (skip 24-URL AMIGO scrape when bundled textbook covers course)
+      const bookStatus = await queryTextbookStatus(courseContext);
+      let courseKnowledgeEntries = [];
+      if (bookStatus && bookStatus.available && bookStatus.match) {
+        if (activeHud && typeof activeHud.updateRagStatus === 'function') {
+          activeHud.updateRagStatus({
+            bookCode: bookStatus.match.code,
+            bookPages: bookStatus.match.pageCount,
+            cached: bookStatus.match.pageCount,
+            total: bookStatus.match.pageCount,
+            newlySynced: 0
+          });
+        }
+        courseKnowledgeEntries = await loadCourseKnowledgeEntries(Scribe, courseContext);
+      } else {
+        if (activeHud) {
+          activeHud.setState('solving', {
+            total: currentQuestions.length,
+            current: 0,
+            statusText: 'Syncing module lectures into StudyPilot Knowledge Vault...'
+          });
+        }
+        const syncStatus = await harvestMissingModuleLectures(Scribe, courseContext, curriculumPlan, window.location.href, { timeoutMs: 5000, waitExisting: true });
+        courseKnowledgeEntries = (syncStatus && Array.isArray(syncStatus.entries) && syncStatus.entries.length > 0)
+          ? syncStatus.entries
+          : await loadCourseKnowledgeEntries(Scribe, courseContext);
       }
-      const syncStatus = await harvestMissingModuleLectures(Scribe, courseContext, curriculumPlan, window.location.href, { timeoutMs: 5000, waitExisting: true });
-      const courseKnowledgeEntries = (syncStatus && Array.isArray(syncStatus.entries) && syncStatus.entries.length > 0)
-        ? syncStatus.entries
-        : await loadCourseKnowledgeEntries(Scribe, courseContext);
 
       const ragByQNum = {};
       const ragLengths = {};
@@ -1269,6 +1353,7 @@
             proofGrade: consensus.proofGrade || 'VERIFIED',
             lectureQuote: consensus.lectureQuote || '',
             lectureQuoteVerified: Boolean(consensus.lectureQuoteVerified),
+            textbookPage: consensus.textbookPage || null,
             skepticStatus: consensus.skepticStatus || 'not-run',
             skepticNotes: consensus.skepticNotes || ''
           });

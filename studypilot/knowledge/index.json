@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-04T13:01:45.942Z",
+  "books": [
+    {
+      "code": "CSIT139",
+      "title": "Computational Statistics",
+      "file": "csit139.json",
+      "sourceFile": "Computational Statistics (CSIT139)-Semester III.pdf",
+      "pageCount": 241,
+      "charCount": 410729,
+      "chunkCount": 729
+    },
+    {
+      "code": "CSE433",
+      "title": "Green computing",
+      "file": "cse433.json",
+      "sourceFile": "Green computing (CSE433)-Semester III.pdf",
+      "pageCount": 209,
+      "charCount": 510185,
+      "chunkCount": 872
+    },
+    {
+      "code": "CSIT132",
+      "title": "Introduction to Data Base Management Systems",
+      "file": "csit132.json",
+      "sourceFile": "Introduction to Data Base Management Systems (CSIT132)-Semester III.pdf",
+      "pageCount": 225,
+      "charCount": 352151,
+      "chunkCount": 630
+    },
+    {
+      "code": "CSIT127",
+      "title": "Network Basics",
+      "file": "csit127.json",
+      "sourceFile": "Network Basics (CSIT127)-Semester III.pdf",
+      "pageCount": 343,
+      "charCount": 705155,
+      "chunkCount": 1217
+    },
+    {
+      "code": "CSIT120",
+      "title": "Object Oriented Programming Using Java",
+      "file": "csit120.json",
+      "sourceFile": "Object Oriented Programming Using Java (CSIT120)-Semester III.pdf",
+      "pageCount": 253,
+      "charCount": 390175,
+      "chunkCount": 697
+    }
+  ]
+}

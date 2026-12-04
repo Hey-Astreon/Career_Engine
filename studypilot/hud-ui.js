@@ -699,7 +699,9 @@
           ` : ''}
           ${this.data.ragStatus && this.data.ragStatus.total > 0 ? `
             <div style="font-size: 10px; font-weight: 600; color: ${this.data.ragStatus.cached >= this.data.ragStatus.total ? '#065f46' : '#1d4ed8'}; background: ${this.data.ragStatus.cached >= this.data.ragStatus.total ? '#ecfdf5' : '#eff6ff'}; border: 1px solid ${this.data.ragStatus.cached >= this.data.ragStatus.total ? '#a7f3d0' : '#bfdbfe'}; border-radius: 6px; padding: 3px 6px; margin-top: 4px;">
-              <span>📚 Module RAG: ${this.data.ragStatus.cached}/${this.data.ragStatus.total} Chapters Ready${this.data.ragStatus.newlySynced > 0 ? ` (+${this.data.ragStatus.newlySynced} Auto-Synced)` : ''}</span>
+              ${this.data.ragStatus.bookCode
+                ? `<span>📚 Textbook: ${this.escapeHtml(this.data.ragStatus.bookCode)} (${this.escapeHtml(String(this.data.ragStatus.bookPages || this.data.ragStatus.total))}p Ready)</span>`
+                : `<span>📚 Module RAG: ${this.data.ragStatus.cached}/${this.data.ragStatus.total} Chapters Ready${this.data.ragStatus.newlySynced > 0 ? ` (+${this.data.ragStatus.newlySynced} Auto-Synced)` : ''}</span>`}
             </div>
           ` : ''}
           ${this.data.nextActivityTitle ? `
@@ -877,7 +879,7 @@
                 </div>
                 <div class="sp-log-reason">${this.escapeHtml(log.reasoning)}</div>
                 ${log.lectureQuoteVerified && log.lectureQuote ? `
-                  <div class="sp-log-quote">📖 "${this.escapeHtml(log.lectureQuote)}"</div>
+                  <div class="sp-log-quote">📖 ${log.textbookPage ? `p.${this.escapeHtml(String(log.textbookPage))}: ` : ''}"${this.escapeHtml(log.lectureQuote)}"</div>
                 ` : ''}
                 ${grade === 'NEEDS_REVIEW' && log.skepticNotes ? `
                   <div style="font-size: 10px; color: #b45309;">⚠️ ${this.escapeHtml(log.skepticNotes)}</div>
