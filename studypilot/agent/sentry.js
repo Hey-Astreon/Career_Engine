@@ -600,10 +600,18 @@
       // In Moodle timed assessments (e.g. 2nd Module Assessment with 1 hour limit),
       // clicking "Attempt quiz" / "Re-attempt quiz" pops up a "Start attempt" modal!
       // Poll up to 3.5 seconds for the modal to appear and auto-confirm it before any fallback submit.
+      let navigating = false;
+      const markNavigating = () => { navigating = true; };
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('beforeunload', markNavigating, { once: true });
+        window.addEventListener('pagehide', markNavigating, { once: true });
+      }
+
       const startTime = Date.now();
       const maxWaitMs = 2200;
 
       while (Date.now() - startTime < maxWaitMs) {
+        if (navigating) return true;
         await sleep(100);
         modalBtn = findModalStartAttemptButton(doc);
         if (modalBtn && modalBtn !== directBtn) {
@@ -622,7 +630,9 @@
         }
       }
 
-      // 4. Non-modal form submission fallback: if 2.2s elapsed with no confirmation modal,
+      if (navigating) return true;
+
+      // 4. Non-modal form submission fallback: if 2.2s elapsed with no confirmation modal and no navigation started,
       // explicitly submit the enclosing Moodle <form> (or follow <a href>) even if .click() returned without throwing.
       const form = directBtn.form || (typeof directBtn.closest === 'function' ? directBtn.closest('form') : null);
       if (form) {

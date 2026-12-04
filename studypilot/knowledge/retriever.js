@@ -287,11 +287,21 @@
       if (upper.includes(codeNorm)) return b;
     }
 
-    // 2. Title keyword fallback
+    // 2. Title keyword & common AMIGO abbreviation fallback
     const lower = raw.toLowerCase();
+    const codeAliases = {
+      CSE433: ['green computing'],
+      CSIT120: ['object oriented programming', 'oop using java', 'java programming'],
+      CSIT127: ['network basics', 'computer networks'],
+      CSIT132: ['database management', 'data base management', 'dbms'],
+      CSIT139: ['computational statistics'],
+    };
     for (let i = 0; i < books.length; i++) {
       const b = books[i];
-      if (!b || !b.title) continue;
+      if (!b) continue;
+      const aliases = codeAliases[String(b.code || '').toUpperCase()] || [];
+      if (aliases.some((a) => lower.includes(a))) return b;
+      if (!b.title) continue;
       const titleWords = String(b.title).toLowerCase().split(/\s+/).filter((w) => w.length >= 4 && w !== 'using' && w !== 'introduction' && w !== 'basics');
       let hits = 0;
       for (let j = 0; j < titleWords.length; j++) {

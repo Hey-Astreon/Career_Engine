@@ -277,7 +277,7 @@ if (typeof chrome !== 'undefined' && chrome.commands && chrome.commands.onComman
           }).then(() => {
             chrome.scripting.insertCSS({ target: { tabId: activeTab.id }, files: ['hud.css'] });
             setTimeout(() => {
-              chrome.tabs.sendMessage(activeTab.id, { action: 'TOGGLE_HUD' }).catch(() => {});
+              chrome.tabs.sendMessage(activeTab.id, { action: 'SHOW_HUD', forceOpen: true }).catch(() => {});
             }, 300);
           }).catch(() => {});
         });
@@ -1208,18 +1208,21 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
   // Conditional 2nd-opinion cross-family verification when unquoted, borderline (<0.90), or multi-mark
   const findReplacementJuror = async (existingJuror) => {
     const existingFamily = getModelFamily(existingJuror.provider);
+    let triedSlotB = false;
     if (slotB && getModelFamily(slotB.provider) !== existingFamily) {
+      triedSlotB = true;
       const hitB = await solveViaSlot(slotB, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs);
       if (hitB) return hitB;
     }
-    for (let sIdx = 1; sIdx < slots.length; sIdx++) {
+    const startIdx = triedSlotB ? 2 : 1;
+    for (let sIdx = startIdx; sIdx < slots.length; sIdx++) {
       const candidateSlot = slots[sIdx];
       if (!candidateSlot || getModelFamily(candidateSlot.provider) === existingFamily) continue;
       const cap = candidateSlot.provider === 'nvidia' ? 1 : 2;
       const hit = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, cap);
       if (hit) return hit;
     }
-    for (let sIdx = 1; sIdx < slots.length; sIdx++) {
+    for (let sIdx = startIdx; sIdx < slots.length; sIdx++) {
       const candidateSlot = slots[sIdx];
       if (!candidateSlot || candidateSlot.provider === existingJuror.provider) continue;
       const hit = await solveViaSlot(candidateSlot, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, 2);
