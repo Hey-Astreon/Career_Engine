@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Stride StudyPilot — Autonomous AI LMS & Quiz Agent",
-  "version": "2.0.0",
-  "description": "Next-generation 5-Agent academic copilot for Amity Online (Amigo) and Moodle LMS platforms. Powered by Stride.",
+  "version": "6.0.0",
+  "description": "Textbook-grounded 7-Agent autonomous academic copilot for Amity Online (Amigo) and Moodle LMS platforms. Powered by Stride.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -78,7 +78,6 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "hud.shadow.css",
         "icons/*",
         "knowledge/*.json"
       ],

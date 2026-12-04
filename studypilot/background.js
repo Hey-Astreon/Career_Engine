@@ -25,18 +25,25 @@ function getStudyPilotRetriever() {
 }
 
 let textbookIndexCache = null;
+let textbookIndexPromise = null;
 const textbookDataCache = new Map();
+const textbookDataPromises = new Map();
 
 async function loadTextbookIndex() {
   if (textbookIndexCache) return textbookIndexCache;
+  if (textbookIndexPromise) return textbookIndexPromise;
   if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function' && typeof fetch === 'function') {
-    try {
-      const res = await fetch(chrome.runtime.getURL('knowledge/index.json'));
-      if (res && res.ok) {
-        textbookIndexCache = await res.json();
-        return textbookIndexCache;
-      }
-    } catch (e) {}
+    textbookIndexPromise = (async () => {
+      try {
+        const res = await fetch(chrome.runtime.getURL('knowledge/index.json'));
+        if (res && res.ok) {
+          textbookIndexCache = await res.json();
+          return textbookIndexCache;
+        }
+      } catch (e) {}
+      return null;
+    })().finally(() => { textbookIndexPromise = null; });
+    return textbookIndexPromise;
   }
   return null;
 }
@@ -48,15 +55,21 @@ async function loadCourseTextbook(courseContext) {
   const meta = retriever.matchBookMeta(courseContext, idx.books);
   if (!meta || !meta.file) return null;
   if (textbookDataCache.has(meta.code)) return textbookDataCache.get(meta.code);
+  if (textbookDataPromises.has(meta.code)) return textbookDataPromises.get(meta.code);
   if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function' && typeof fetch === 'function') {
-    try {
-      const res = await fetch(chrome.runtime.getURL(`knowledge/${meta.file}`));
-      if (res && res.ok) {
-        const book = await res.json();
-        textbookDataCache.set(meta.code, book);
-        return book;
-      }
-    } catch (e) {}
+    const p = (async () => {
+      try {
+        const res = await fetch(chrome.runtime.getURL(`knowledge/${meta.file}`));
+        if (res && res.ok) {
+          const book = await res.json();
+          textbookDataCache.set(meta.code, book);
+          return book;
+        }
+      } catch (e) {}
+      return null;
+    })().finally(() => { textbookDataPromises.delete(meta.code); });
+    textbookDataPromises.set(meta.code, p);
+    return p;
   }
   return null;
 }
@@ -68,10 +81,10 @@ let cerebrasQuotaExhaustedUntil = 0;
 const modelCooldowns = new Map(); // "provider:model" -> unblock timestamp (ms)
 
 const GROQ_MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
-const CEREBRAS_MODELS = ['llama-3.3-70b', 'qwen-3-32b'];
+const CEREBRAS_MODELS = ['llama-3.3-70b', 'gpt-oss-120b'];
 const FRONTIER_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
 const LITE_GEMINI_MODELS = ['gemini-flash-lite-latest'];
-const NVIDIA_MODELS = ['stepfun-ai/step-5-preview', 'nvidia/nemotron-3.5-lightning-30b-a3b'];
+const NVIDIA_MODELS = ['nvidia/nemotron-3.5-lightning-30b-a3b', 'stepfun-ai/step-5-preview'];
 
 // Zero-config academic runtime inference blobs
 const GROQ_BLOB = [77,89,65,117,91,125,109,99,104,71,125,72,65,108,69,121,70,103,125,125,69,64,71,91,125,109,78,83,72,25,108,115,100,82,67,107,75,69,104,95,70,18,64,71,75,104,65,79,104,80,98,78,71,24,69,78];
@@ -101,7 +114,11 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
 
 function safeExtractJson(text) {
   if (!text || typeof text !== 'string') return null;
-  const withoutThink = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const withoutThink = text
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
+    .trim();
+  if (!withoutThink) return null;
   try {
     return JSON.parse(withoutThink);
   } catch (e) {
@@ -109,11 +126,40 @@ function safeExtractJson(text) {
     try {
       return JSON.parse(cleaned);
     } catch (e2) {
-      const match = cleaned.match(/\{[\s\S]*\}/);
-      if (match) {
-        try {
-          return JSON.parse(match[0]);
-        } catch (e3) {}
+      // String-aware balanced-brace scan for top-level JSON objects
+      let depth = 0;
+      let startIdx = -1;
+      let inString = false;
+      let escaped = false;
+      for (let i = 0; i < cleaned.length; i++) {
+        const ch = cleaned[i];
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (ch === '\\' && inString) {
+          escaped = true;
+          continue;
+        }
+        if (ch === '"') {
+          inString = !inString;
+          continue;
+        }
+        if (inString) continue;
+        if (ch === '{') {
+          if (depth === 0) startIdx = i;
+          depth++;
+        } else if (ch === '}' && depth > 0) {
+          depth--;
+          if (depth === 0 && startIdx !== -1) {
+            const candidate = cleaned.slice(startIdx, i + 1);
+            try {
+              const parsed = JSON.parse(candidate);
+              if (parsed && typeof parsed === 'object') return parsed;
+            } catch (e3) {}
+            startIdx = -1;
+          }
+        }
       }
     }
   }
@@ -263,19 +309,9 @@ if (typeof chrome !== 'undefined' && chrome.commands && chrome.commands.onComman
         chrome.tabs.sendMessage(activeTab.id, { action: 'TOGGLE_HUD' }).catch(() => {
           chrome.scripting.executeScript({
             target: { tabId: activeTab.id },
-            files: [
-              'hud-ui.js',
-              'agent/scribe.js',
-              'agent/scholar.js',
-              'agent/auditor.js',
-              'agent/sentry.js',
-              'agent/navigator.js',
-              'agent/inspector.js',
-              'agent/mastermind.js',
-              'content.js'
-            ]
+            files: CONTENT_SCRIPT_FILES
           }).then(() => {
-            chrome.scripting.insertCSS({ target: { tabId: activeTab.id }, files: ['hud.css'] });
+            chrome.scripting.insertCSS({ target: { tabId: activeTab.id }, files: ['hud.css'] }).catch(() => {});
             setTimeout(() => {
               chrome.tabs.sendMessage(activeTab.id, { action: 'SHOW_HUD', forceOpen: true }).catch(() => {});
             }, 300);
@@ -333,16 +369,21 @@ function isModelOnCooldown(provider, modelName) {
 }
 
 function markModelCooldown(provider, modelName, status, retryAfterMs = null) {
-  // Permanent endpoint/auth errors (401/404): 5m; rate-limit 429: honor Retry-After (1.5s-20s) or 15s burst cooldown; 503: 30s; transient 400: 10s.
+  // Permanent endpoint/auth/quota errors (401/402/403/404): 5m; rate-limit 429: honor Retry-After (1.5s-20s) or 15s burst cooldown; 502/503/504: 20s; transient 400: 10s.
   let ttlMs = 10000;
-  if (status === 401 || status === 404) {
+  if (status === 401 || status === 402 || status === 403 || status === 404) {
     ttlMs = 300000;
+    if (status === 402 || status === 403) {
+      if (provider === 'gemini' || provider === 'gemini-lite') geminiQuotaExhaustedUntil = Date.now() + 300000;
+      if (provider === 'cerebras') cerebrasQuotaExhaustedUntil = Date.now() + 300000;
+      if (provider === 'nvidia') nvidiaQuotaExhaustedUntil = Date.now() + 300000;
+    }
   } else if (status === 429) {
     ttlMs = (typeof retryAfterMs === 'number' && retryAfterMs > 0)
       ? Math.min(20000, Math.max(1500, retryAfterMs))
       : 15000;
-  } else if (status === 503) {
-    ttlMs = 30000;
+  } else if (status === 502 || status === 503 || status === 504) {
+    ttlMs = 20000;
   }
   modelCooldowns.set(`${provider}:${modelName}`, Date.now() + ttlMs);
 }
@@ -820,17 +861,13 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
       body: JSON.stringify(bodyObj)
     }, timeoutMs);
 
-    // If strict response_format or Search Grounding tool was rejected (400), retry cleanly as plain text JSON once
-    if (res && res.status === 400 && bodyObj && (bodyObj.response_format || bodyObj.tools)) {
+    // If strict response_format was rejected (400), retry cleanly as plain text JSON once
+    if (res && res.status === 400 && bodyObj && bodyObj.response_format) {
       let errTxt = '';
       try { errTxt = typeof res.text === 'function' ? await res.text() : ''; } catch (e) {}
-      if (!errTxt || /json_validate_failed|json|tool|search/i.test(errTxt)) {
+      if (!errTxt || /json_validate_failed|json/i.test(errTxt)) {
         const relaxedBody = { ...bodyObj };
         delete relaxedBody.response_format;
-        if (relaxedBody.tools) {
-          delete relaxedBody.tools;
-          relaxedBody.generationConfig = { responseMimeType: 'application/json', temperature: 0.0 };
-        }
         res = await fetchWithTimeout(url, {
           method: 'POST',
           headers,
@@ -846,12 +883,21 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
         const parts = Array.isArray(data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts)
           ? data.candidates[0].content.parts
           : [];
-        // Gemini 2.5 Flash may emit internal { thought: true } parts ahead of the JSON output part
-        const finalPart = [...parts].reverse().find(p => p && !p.thought && typeof p.text === 'string');
-        rawContent = (finalPart && finalPart.text) || (parts[0] && parts[0].text) || '';
+        // Gemini 2.5 Flash may emit internal { thought: true } parts ahead of the JSON output parts
+        rawContent = parts
+          .filter(p => p && !p.thought && typeof p.text === 'string')
+          .map(p => p.text)
+          .join('')
+          .trim();
       } else {
         const msg = data && data.choices && data.choices[0] && data.choices[0].message;
-        rawContent = (msg && (msg.content || msg.reasoning_content)) || '';
+        rawContent = (msg && msg.content) || '';
+        if (!rawContent && msg && msg.reasoning_content) {
+          const fallbackParsed = safeExtractJson(msg.reasoning_content);
+          if (fallbackParsed && (fallbackParsed.selectedKey || fallbackParsed.selectedKeys || fallbackParsed.selectedMatches || fallbackParsed.winnerKey || fallbackParsed.winnerKeys)) {
+            rawContent = msg.reasoning_content;
+          }
+        }
       }
 
       if (rawContent) {
@@ -864,7 +910,7 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
       diagnostics.push(`${provider}/${modelName}:bad_json`);
     } else {
       diagnostics.push(`${provider}/${modelName}:${res.status}`);
-      if (res.status === 401 || res.status === 404 || res.status === 429 || res.status === 503 || res.status === 400) {
+      if ([400, 401, 402, 403, 404, 429, 502, 503, 504].includes(res.status)) {
         const retryAfterMs = res.status === 429 ? parseRetryAfterMs(res) : null;
         markModelCooldown(provider, modelName, res.status, retryAfterMs);
       }
@@ -874,9 +920,6 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
     diagnostics.push(`${provider}/${modelName}:err(${err.message || 'timeout'})`);
     if (err && (err.name === 'AbortError' || /abort|timeout/i.test(err.message || ''))) {
       modelCooldowns.set(`${provider}:${modelName}`, Date.now() + 45000);
-      if (provider === 'nvidia') {
-        nvidiaQuotaExhaustedUntil = Date.now() + 300000;
-      }
     }
     console.warn(`[StudyPilot Background] ${provider} (${modelName}) error: ${err.message}`);
   }
@@ -888,8 +931,8 @@ function getProviderSlots(userConfig = {}) {
     { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 10000 },
     { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 10000 },
     { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: (Date.now() > cerebrasQuotaExhaustedUntil) ? (userConfig.cerebrasApiKey || '') : '', timeoutMs: 7500 },
-    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 4500 },
-    { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB), timeoutMs: 7500 }
+    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 5500 },
+    { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 7500 }
   ].filter(slot => Boolean(slot.apiKey));
 }
 
@@ -950,7 +993,6 @@ async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagno
 
   for (const slot of ordered) {
     for (const modelName of slot.models) {
-      if (slot.provider === 'nvidia' && Date.now() < nvidiaQuotaExhaustedUntil) break;
       const remainingMs = deadlineTs - Date.now();
       if (remainingMs < 1500) {
         diagnostics.push('budget_deadline_reached');
@@ -964,8 +1006,7 @@ async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagno
         userPrompt,
         apiKey: slot.apiKey,
         timeoutMs: Math.min(slot.timeoutMs, remainingMs),
-        diagnostics,
-        useWebGrounding: Boolean(callOptions && callOptions.useWebGrounding)
+        diagnostics
       });
       if (raw && raw.parsed) {
         if (question) {
@@ -1134,7 +1175,10 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
 
   // If rate-limited (429/cooldown) with budget left, wait out the shortest Retry-After burst and recover cleanly
   if (!jurorA && diagnostics.some(d => d.endsWith(':429') || d.endsWith(':cooldown'))) {
-    const soonestAny = slots.reduce((best, s) => Math.min(best, getSoonestCooldownMs(s)), Infinity);
+    const soonestAny = slots.reduce((best, s) => {
+      const w = getSoonestCooldownMs(s);
+      return (w > 0 && w < best) ? w : best;
+    }, Infinity);
     if (Number.isFinite(soonestAny) && soonestAny > 0 && soonestAny <= 16000 && Date.now() + soonestAny + 6000 < deadlineTs) {
       await new Promise(r => setTimeout(r, soonestAny + 250));
       const recovered = await runFirstAvailableProvider(slots, blindSystem, prompt, diagnostics, [], deadlineTs, question, excludedTexts);
@@ -1239,17 +1283,11 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
   }
 
   // Only one provider family responded
-  if (jurorA && !jurorB) {
+  if (!jurorB) {
     jurorA.councilOutcome = 'single-frontier';
     jurorA.juryQuality = 'single-frontier';
     jurorA.providerDiagnostics = diagnostics;
     return finishSolve(jurorA);
-  }
-  if (!jurorA && jurorB) {
-    jurorB.councilOutcome = 'single-frontier';
-    jurorB.juryQuality = 'single-frontier';
-    jurorB.providerDiagnostics = diagnostics;
-    return finishSolve(jurorB);
   }
 
   // Both Juror A & Juror B solved completely blindly from scratch -> Compare canonical signatures!
@@ -1385,7 +1423,6 @@ async function executeSkepticAudit(payload = {}, deadlineOverride = null) {
     lectureDigest = '',
     symbolicFacts = '',
     excludedOptionTexts = [],
-    useWebGrounding = false,
     config = {}
   } = payload;
 
@@ -1398,7 +1435,11 @@ async function executeSkepticAudit(payload = {}, deadlineOverride = null) {
   const slots = getProviderSlots(config);
   const options = Array.isArray(question.options) ? question.options : [];
   const computedFacts = symbolicFacts || runSymbolicVerificationChecks(question);
-  const { effectiveDigest: skDigest, topBookPages: skBookPages } = await resolveEffectiveDigest(courseContext, question, lectureDigest);
+  const resolvedDigestInfo = (lectureDigest && lectureDigest.includes('[Textbook p.'))
+    ? { effectiveDigest: lectureDigest, topBookPages: [] }
+    : await resolveEffectiveDigest(courseContext, question, lectureDigest);
+  const skDigest = resolvedDigestInfo.effectiveDigest;
+  const skBookPages = resolvedDigestInfo.topBookPages;
   const mathBlock = computedFacts ? `\nDETERMINISTIC MATH WORKSHEET:\n${computedFacts}\n` : '';
   const lectureBlock = skDigest
     ? `\nRETRIEVED COURSE TEXTBOOK / LECTURE EXCERPT:\n${skDigest}\n`
@@ -1548,7 +1589,7 @@ Return strictly valid JSON validating the final winning answer (` + (question.qu
       ...(candidate.provider && candidate.modelName ? [{ provider: candidate.provider, modelName: candidate.modelName }] : []),
       ...(skProvider && skModel ? [{ provider: skProvider, modelName: skModel }] : [])
     ];
-    const supHit = await runFirstAvailableProvider(slots, supSys, supremePrompt, diagnostics, supExcl, deadlineTs, question, excludedOptionTexts, { useWebGrounding });
+    const supHit = await runFirstAvailableProvider(slots, supSys, supremePrompt, diagnostics, supExcl, deadlineTs, question, excludedOptionTexts, {});
     if (supHit && supHit.normalized) {
       const winner = supHit.normalized;
       const winSig = getCanonicalAnswerSignature(winner, question);
@@ -1843,17 +1884,6 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
           booksCount: books.length
         });
       })().catch(() => sendResponse({ available: false, books: [], booksCount: 0 }));
-      return true;
-    }
-
-    if (request.action === 'GET_SHADOW_CSS') {
-      fetch(chrome.runtime.getURL('hud.shadow.css'))
-        .then((r) => r.text())
-        .then((css) => sendResponse({ css }))
-        .catch((err) => {
-          console.error('[StudyPilot Background] Shadow CSS fetch error:', err);
-          sendResponse({ css: null });
-        });
       return true;
     }
 

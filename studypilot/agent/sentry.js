@@ -161,7 +161,7 @@
           }
         } catch (e) {}
         dispatchControlEvents(sel);
-        if (!sel.value || sel.value === '0') allMatched = false;
+        if (String(sel.value) !== String(opt.value)) allMatched = false;
       }
       return allMatched;
     }
@@ -171,18 +171,19 @@
       if (!Array.isArray(question.options) || question.options.length === 0) return false;
       await sleep(delay);
       const targetSet = new Set(verifiedAnswer.selectedKeys.map(k => String(k).toLowerCase().trim()));
-      let anyActuated = false;
+      let allVerified = true;
       for (const opt of question.options) {
         const shouldCheck = targetSet.has(opt.key.toLowerCase());
-        if (!opt.inputElement) continue;
+        if (!opt.inputElement) {
+          if (shouldCheck) allVerified = false;
+          continue;
+        }
         if (Boolean(opt.inputElement.checked) !== shouldCheck) {
           const ok = await actuateSingleRadioOrCheckbox(opt.inputElement, opt.labelElement, shouldCheck);
-          if (shouldCheck && ok) anyActuated = true;
-        } else if (shouldCheck) {
-          anyActuated = true;
+          if (!ok || Boolean(opt.inputElement.checked) !== shouldCheck) allVerified = false;
         }
       }
-      return anyActuated;
+      return allVerified;
     }
 
     // Type D: Standard Single-Choice Radio
@@ -226,7 +227,7 @@
       if (txt.includes('previous') || txt.includes('back')) {
         continue;
       }
-      if (txt.includes('finish attempt') || txt.includes('next page') || txt.includes('next >') || txt.includes('next')) {
+      if (txt.includes('finish attempt') || txt.includes('next page') || txt.includes('next >') || txt === 'next') {
         return el;
       }
     }
@@ -250,7 +251,7 @@
     // In Moodle summary.php, "Return to attempt" points to attempt.php, whereas "Submit all and finish" points to processattempt.php!
     const processForm = doc.querySelector('form[action*="processattempt.php"]');
     if (processForm && typeof processForm.querySelector === 'function') {
-      const submitBtn = processForm.querySelector('button[type="submit"], input[type="submit"], button, input');
+      const submitBtn = processForm.querySelector('button[type="submit"], input[type="submit"], button:not([type="button"])');
       if (submitBtn) return submitBtn;
     }
 
@@ -306,6 +307,11 @@
     );
 
     for (const container of modalContainers) {
+      if (!isModalContainerOpen(container)) continue;
+      if (typeof container.closest === 'function') {
+        const parentModal = container.closest('.modal');
+        if (parentModal && parentModal !== container && !isModalContainerOpen(parentModal)) continue;
+      }
       const modalBtns = Array.from(
         container.querySelectorAll(
           'button, input[type="button"], input[type="submit"], a.btn'
@@ -605,6 +611,10 @@
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         window.addEventListener('beforeunload', markNavigating, { once: true });
         window.addEventListener('pagehide', markNavigating, { once: true });
+      }
+      const enclosingForm = directBtn.form || (typeof directBtn.closest === 'function' ? directBtn.closest('form') : null);
+      if (enclosingForm && typeof enclosingForm.addEventListener === 'function') {
+        enclosingForm.addEventListener('submit', markNavigating, { once: true });
       }
 
       const startTime = Date.now();

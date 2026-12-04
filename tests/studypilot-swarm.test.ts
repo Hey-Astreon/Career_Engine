@@ -3863,4 +3863,139 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(submitted).toBe(true);
     });
   });
+
+  describe("StudyPilot v6.1 Deep Codebase Audit Hardening", () => {
+    it("prevents false-positive course matching & handles hyphenated/abbreviated queries in retriever.js", async () => {
+      const fs = await import("node:fs");
+      const path = await import("node:path");
+      const retriever = require(path.resolve(process.cwd(), "studypilot/knowledge/retriever.js"));
+      const indexJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "studypilot/knowledge/index.json"), "utf8"));
+
+      expect(retriever.matchBookMeta("Neural Networks", indexJson.books)).toBeNull();
+      expect(retriever.matchBookMeta("Operating Systems and Data Structures", indexJson.books)).toBeNull();
+      expect(retriever.matchBookMeta("CSIT1201 Advanced Algorithms", indexJson.books)).toBeNull();
+      expect(retriever.matchBookMeta("DBMS Module 2", indexJson.books)?.code).toBe("CSIT132");
+      expect(retriever.matchBookMeta("OOP using Java", indexJson.books)?.code).toBe("CSIT120");
+      expect(retriever.tokenize("object-oriented")).toEqual(expect.arrayContaining(["object-oriented", "object", "oriented"]));
+    });
+
+    it("normalizes Marks vs Grade scales to percentage in Scribe and skips hidden/closed modals in Sentry", async () => {
+      const path = await import("node:path");
+      const scribe = require(path.resolve(process.cwd(), "studypilot/agent/scribe.js"));
+      const sentry = require(path.resolve(process.cwd(), "studypilot/agent/sentry.js"));
+
+      const card1 = {
+        innerText: "Attempt 1\nMarks: 1.00 / 2.00\nGrade: 5.00 out of 10.00",
+        querySelectorAll: (s: string) => s.includes("h4") ? [{ innerText: "Attempt 1" }] : [],
+        contains: () => false,
+      };
+      const card2 = {
+        innerText: "Attempt 2\nGrade: 5.00 out of 10.00",
+        querySelectorAll: (s: string) => s.includes("h4") ? [{ innerText: "Attempt 2" }] : [],
+        contains: () => false,
+      };
+      const hiddenInput = { tagName: "INPUT", type: "hidden", name: "attempt", value: "99" };
+      const realSubmit = { tagName: "BUTTON", type: "submit", id: "real-submit", innerText: "Submit all and finish" };
+      const processForm = {
+        querySelector: (sel: string) => sel.includes('button[type="submit"]') ? realSubmit : hiddenInput,
+      };
+      const closedModalBtn = { innerText: "Submit all and finish", classList: { contains: (c: string) => c === "btn-primary" }, getAttribute: () => null };
+      const closedModal = {
+        className: "modal",
+        style: { display: "none" },
+        classList: { contains: (c: string) => c === "modal" },
+        querySelectorAll: () => [closedModalBtn],
+      };
+      const mockDoc = {
+        querySelectorAll: (sel: string) => {
+          if (sel.includes(".card")) return [card1, card2];
+          if (sel.includes(".modal") && !sel.includes("button")) return [closedModal];
+          return [];
+        },
+        querySelector: (sel: string) => sel.includes("processattempt.php") ? processForm : null,
+      };
+
+      const hist = scribe.extractQuizAttemptsHistory(mockDoc);
+      expect(hist.attempts.length).toBe(2);
+      expect(hist.scoreRegressed).toBe(false);
+      expect(hist.consecutiveStagnantCount).toBe(1);
+
+      const summaryBtn = sentry.findSummarySubmitButton(mockDoc);
+      expect(summaryBtn?.id).toBe("real-submit");
+      const closedModalMatch = sentry.findModalSubmitButton(mockDoc, summaryBtn);
+      expect(closedModalMatch).toBeNull();
+    });
+
+    it("enforces Mastermind 2-Q 50% Rule B, non-immunity on partial credit, and prevents Vault poisoning", async () => {
+      const path = await import("node:path");
+      const mastermind = require(path.resolve(process.cwd(), "studypilot/agent/mastermind.js"));
+
+      const q2 = [
+        { questionNumber: 1, marks: 5, options: [{ key: "a", cleanText: "A1" }, { key: "b", cleanText: "B1" }] },
+        { questionNumber: 2, marks: 5, options: [{ key: "a", cleanText: "A2" }, { key: "b", cleanText: "B2" }, { key: "c", cleanText: "C2" }] },
+      ];
+      // Attempt 1 & 2 both score 5/10 (50%) while only Q2 changed -> Q1 is proven right!
+      const constraints = mastermind.extractConstraints(q2, [
+        { selections: { "1": "a", "2": "a" }, score: 5, total: 10, percentage: 50 },
+        { selections: { "1": "a", "2": "b" }, score: 5, total: 10, percentage: 50 },
+      ]);
+      expect(constraints.confirmedKeys["1"]).toBe("a");
+      expect(constraints.eliminatedKeys["2"]).toEqual(expect.arrayContaining(["a", "b"]));
+
+      // Missing total on weighted quiz must use sum(marks) = 10, not questions.length = 2 (no 10/10 Vault poisoning!)
+      const noPoison = mastermind.extractConstraints(q2, [
+        { selections: { "1": "a", "2": "a" }, score: 5 },
+      ]);
+      expect(noPoison.hasVaultOrPerfect).toBe(false);
+
+      // Partial-credit checkbox question (4 marks) must NOT be marked proven-immune on missingGap=2
+      const forensic = mastermind.buildForensicDeltaPlan(
+        [{ questionNumber: 1, marks: 4, isMultipleChoice: true, options: [{ key: "a", cleanText: "X" }, { key: "b", cleanText: "Y" }] }],
+        [{ selections: { "1": "a+b" }, score: 2, total: 4, percentage: 50 }],
+        { "1": 100 }
+      );
+      expect(forensic.immuneLocks["1"]).toBeUndefined();
+    });
+
+    it("excludes .que.description in Inspector and prevents PROVEN masking & self-redirects", async () => {
+      const path = await import("node:path");
+      const inspector = require(path.resolve(process.cwd(), "studypilot/agent/inspector.js"));
+      const auditor = require(path.resolve(process.cwd(), "studypilot/agent/auditor.js"));
+
+      const descNode = { classList: { contains: (c: string) => c === "description" }, querySelectorAll: () => [], querySelector: () => null };
+      const radioChecked = { type: "radio", value: "0", checked: true, disabled: false, closest: () => null };
+      const realQue = {
+        classList: { contains: () => false },
+        querySelector: () => ({ textContent: "Question 1" }),
+        querySelectorAll: (sel: string) => sel.includes('input[type="radio"]') ? [radioChecked] : [],
+      };
+      const allowedP = { innerText: "Attempts allowed 3", textContent: "Attempts allowed 3" };
+      const mockDoc = {
+        title: "Quiz",
+        body: { innerText: "Attempts allowed 3" },
+        querySelector: () => null,
+        querySelectorAll: (sel: string) => {
+          if (sel.includes(".que")) return [descNode, realQue];
+          if (sel.includes(".quizinfo")) return [allowedP];
+          return [];
+        },
+      };
+
+      const auditRes = inspector.verifyAllQuestionsAttempted(mockDoc);
+      expect(auditRes.total).toBe(1);
+      expect(auditRes.isAllAttempted).toBe(true);
+
+      const stakes = inspector.getAssessmentStakes(mockDoc);
+      expect(stakes.isHighStakes).toBe(true);
+      expect(stakes.attemptsAllowed).toBe(3);
+
+      const multiAudit = auditor.auditAnswer(
+        { questionNumber: 1, isMultipleChoice: true, options: [{ key: "a", cleanText: "A" }, { key: "b", cleanText: "B" }] },
+        { selectedKeys: ["a", "b"], lectureQuote: "Exact quote", lectureQuoteVerified: true, confidence: 0.96 }
+      );
+      expect(multiAudit.proofGrade).toBe("PROVEN");
+      const report = auditor.summarizeAssuranceReport([multiAudit], [{ questionNumber: 1 }]);
+      expect(report.provenCount).toBe(1);
+    });
+  });
 });

@@ -28,6 +28,7 @@
 
   function normalizeText(str) {
     return String(str || '')
+      .replace(/([a-z])-\s*\r?\n\s*([a-z])/gi, '$1$2')
       .toLowerCase()
       .replace(/[\u2018\u2019]/g, "'")
       .replace(/[\u201c\u201d]/g, '"')
@@ -45,6 +46,15 @@
       const tok = raw[i].replace(/^[.-]+|[.-]+$/g, '');
       if (tok.length >= 2 && !STOPWORDS.has(tok)) {
         out.push(tok);
+      }
+      if (tok.includes('-') || tok.includes('.')) {
+        const subParts = tok.split(/[.-]+/);
+        for (let k = 0; k < subParts.length; k++) {
+          const sub = subParts[k].trim();
+          if (sub.length >= 2 && !STOPWORDS.has(sub) && sub !== tok) {
+            out.push(sub);
+          }
+        }
       }
     }
     return out;
@@ -107,7 +117,7 @@
     const optPhrases = [];
 
     for (let i = 0; i < optTexts.length; i++) {
-      const optNorm = normalizeText(optTexts[i]).replace(/^[a-d]\.\s*/i, '').trim();
+      const optNorm = normalizeText(optTexts[i]).replace(/^(?:[a-j][.)]?\s+)/i, '').trim();
       if (optNorm.length >= 6 && !/^(none|all) of the above$/.test(optNorm)) {
         optPhrases.push(optNorm);
       }
@@ -171,16 +181,16 @@
     score += scoreDocBm25(doc, signals.qTokens, stats, 2.0);
     score += scoreDocBm25(doc, signals.optTokens, stats, 0.75);
 
-    const norm = doc.norm;
+    const paddedNorm = ' ' + doc.norm + ' ';
     for (let i = 0; i < signals.phrases.length; i++) {
       const p = signals.phrases[i];
-      if (norm.includes(p)) {
+      if (paddedNorm.includes(' ' + p + ' ')) {
         score += p.split(' ').length >= 3 ? 6.0 : 3.5;
       }
     }
 
     for (let i = 0; i < signals.optPhrases.length; i++) {
-      if (norm.includes(signals.optPhrases[i])) {
+      if (paddedNorm.includes(' ' + signals.optPhrases[i] + ' ')) {
         score += 2.5;
       }
     }
@@ -209,15 +219,15 @@
       let s = scoreDocBm25(doc, signals.qTokens, stats, 2.0);
       s += scoreDocBm25(doc, signals.optTokens, stats, 0.75);
 
-      const norm = doc.norm;
+      const paddedNorm = ' ' + doc.norm + ' ';
       for (let j = 0; j < signals.phrases.length; j++) {
         const p = signals.phrases[j];
-        if (norm.includes(p)) {
+        if (paddedNorm.includes(' ' + p + ' ')) {
           s += p.split(' ').length >= 3 ? 6.0 : 3.5;
         }
       }
       for (let j = 0; j < signals.optPhrases.length; j++) {
-        if (norm.includes(signals.optPhrases[j])) {
+        if (paddedNorm.includes(' ' + signals.optPhrases[j] + ' ')) {
           s += 2.5;
         }
       }
@@ -277,20 +287,23 @@
   function matchBookMeta(courseHint, books) {
     if (!courseHint || !Array.isArray(books) || books.length === 0) return null;
     const raw = String(courseHint || '').trim();
-    const upper = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const upper = raw.toUpperCase();
 
-    // 1. Exact course code match (e.g. CSE433, CSIT120)
+    // 1. Exact course code match with boundaries (e.g. CSE433, CSIT-120, not CSIT1201)
     for (let i = 0; i < books.length; i++) {
       const b = books[i];
       if (!b || !b.code) continue;
       const codeNorm = String(b.code).toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (upper.includes(codeNorm)) return b;
+      const codePrefix = codeNorm.replace(/\d+$/, '');
+      const codeDigits = codeNorm.slice(codePrefix.length);
+      const codeRegex = new RegExp(`(?:^|[^A-Z0-9])${codePrefix}[-\\s]?${codeDigits}(?:$|[^A-Z0-9])`);
+      if (codeRegex.test(upper)) return b;
     }
 
-    // 2. Title keyword & common AMIGO abbreviation fallback
+    // 2. Title keyword & explicit AMIGO abbreviation fallback (require >=2 hits to prevent generic 1-word collisions)
     const lower = raw.toLowerCase();
     const codeAliases = {
-      CSE433: ['green computing'],
+      CSE433: ['green computing', 'green it'],
       CSIT120: ['object oriented programming', 'oop using java', 'java programming'],
       CSIT127: ['network basics', 'computer networks'],
       CSIT132: ['database management', 'data base management', 'dbms'],
@@ -300,14 +313,16 @@
       const b = books[i];
       if (!b) continue;
       const aliases = codeAliases[String(b.code || '').toUpperCase()] || [];
-      if (aliases.some((a) => lower.includes(a))) return b;
+      if (aliases.some((a) => new RegExp(`(?:^|[^a-z0-9])${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9])`).test(lower))) {
+        return b;
+      }
       if (!b.title) continue;
-      const titleWords = String(b.title).toLowerCase().split(/\s+/).filter((w) => w.length >= 4 && w !== 'using' && w !== 'introduction' && w !== 'basics');
+      const titleWords = String(b.title).toLowerCase().split(/\s+/).filter((w) => w.length >= 4 && w !== 'using' && w !== 'introduction' && w !== 'basics' && w !== 'data' && w !== 'systems');
       let hits = 0;
       for (let j = 0; j < titleWords.length; j++) {
-        if (lower.includes(titleWords[j])) hits++;
+        if (new RegExp(`\\b${titleWords[j].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(lower)) hits++;
       }
-      if (hits >= 2 || (titleWords.length === 1 && hits === 1)) {
+      if (hits >= 2) {
         return b;
       }
     }

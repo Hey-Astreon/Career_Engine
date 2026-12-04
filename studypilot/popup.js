@@ -56,7 +56,6 @@ document.addEventListener('DOMContentLoaded', () => {
               chrome.scripting.executeScript({
                 target: { tabId: activeTab.id },
                 files: [
-                  'knowledge/retriever.js',
                   'hud-ui.js',
                   'agent/scribe.js',
                   'agent/scholar.js',

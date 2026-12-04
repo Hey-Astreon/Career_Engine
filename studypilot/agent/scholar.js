@@ -30,15 +30,17 @@
         temperature: 0.0,
         topK: 1
       });
+      try {
+        const optionsStr = (question.options || []).map(o => `(${o.key}) ${o.cleanText}`).join('\n');
+        const prompt = `Course: ${courseContext}\nQuestion: ${question.questionText}\n${optionsStr ? `Options:\n${optionsStr}\n` : ''}\nReturn strictly valid JSON evaluating options before choosing:\n{"option_evaluations":{"a":"...","b":"..."},"summary":"...","alternateKey":"b","selectedKey":"a","confidence":0.92}`;
 
-      const optionsStr = (question.options || []).map(o => `(${o.key}) ${o.cleanText}`).join('\n');
-      const prompt = `Course: ${courseContext}\nQuestion: ${question.questionText}\nOptions:\n${optionsStr}\n\nReturn strictly valid JSON evaluating options before choosing:\n{"option_evaluations":{"a":"...","b":"..."},"summary":"...","alternateKey":"b","selectedKey":"a","confidence":0.92}`;
-
-      const raw = await session.prompt(prompt);
-      session.destroy();
-
-      const cleaned = raw.replace(/^```json/i, '').replace(/```$/, '').trim();
-      return JSON.parse(cleaned);
+        const raw = await session.prompt(prompt);
+        const stripped = String(raw || '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+        const match = stripped.match(/\{[\s\S]*\}/);
+        return JSON.parse(match ? match[0] : stripped);
+      } finally {
+        try { session.destroy(); } catch (e) {}
+      }
     } catch (e) {
       console.warn('[Scholar] Local Gemini Nano fallback:', e);
       return null;
@@ -110,27 +112,26 @@
             }
           });
 
+          let posted = false;
           port.onDisconnect.addListener(() => {
             if (settled) return;
             settled = true;
             clearTimeout(safetyTimer);
             if (keepAlive) clearInterval(keepAlive);
             const lastErr = (chrome.runtime && chrome.runtime.lastError && chrome.runtime.lastError.message) || '';
-            if (/context invalidated/i.test(lastErr)) {
-              resolve({ _portRetryable: false, success: false, error: formatRuntimeError(lastErr) });
-            } else {
-              resolve({ _portRetryable: true, success: false, error: formatRuntimeError(lastErr) });
-            }
+            const nonRetryable = /context invalidated|receiving end does not exist/i.test(lastErr) || posted;
+            resolve({ _portRetryable: !nonRetryable, success: false, error: formatRuntimeError(lastErr) });
           });
 
           port.postMessage({ requestId: reqId, action, payload });
+          posted = true;
         } catch (err) {
           if (!settled) {
             settled = true;
             clearTimeout(safetyTimer);
             cleanup();
             const errMsg = (err && err.message) || '';
-            resolve({ _portRetryable: !/context invalidated/i.test(errMsg), success: false, error: formatRuntimeError(errMsg) });
+            resolve({ _portRetryable: !/context invalidated|receiving end does not exist/i.test(errMsg), success: false, error: formatRuntimeError(errMsg) });
           }
         }
       });
@@ -165,7 +166,7 @@
             console.warn('[Scholar] Chrome runtime message error:', runtimeErrMsg);
           }
 
-          if (response && response.result) {
+          if (response && (response.success || response.result)) {
             resolve(response);
           } else {
             resolve({
@@ -199,7 +200,14 @@
 
   async function solveQuestion(question, courseContext, config = {}) {
     const cloudResult = await solveWithBackgroundRelay(question, courseContext, config);
-    if (cloudResult && !cloudResult.failed && cloudResult.selectedKey) {
+    const hasCloudAnswer = Boolean(
+      cloudResult && !cloudResult.failed && (
+        cloudResult.selectedKey ||
+        (Array.isArray(cloudResult.selectedKeys) && cloudResult.selectedKeys.length > 0) ||
+        (cloudResult.selectedMatches && Object.keys(cloudResult.selectedMatches).length > 0)
+      )
+    );
+    if (hasCloudAnswer) {
       return cloudResult;
     }
 

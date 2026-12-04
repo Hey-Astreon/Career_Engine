@@ -16,18 +16,32 @@
   'use strict';
 
   function propagateProofFields(candidateAnswer, overrides = {}) {
+    const lectureQuote = (candidateAnswer && candidateAnswer.lectureQuote) || '';
+    const lectureQuoteVerified = Boolean(candidateAnswer && candidateAnswer.lectureQuoteVerified);
+    const symbolicVerified = Boolean(candidateAnswer && candidateAnswer.symbolicVerified);
+    const skepticStatus = (candidateAnswer && candidateAnswer.skepticStatus) || 'not-run';
+    const hasWeakSignal = Boolean(
+      candidateAnswer && (
+        candidateAnswer.juryQuality === 'same-family' ||
+        (candidateAnswer.juryQuality === 'single-frontier' && !lectureQuoteVerified && !symbolicVerified) ||
+        candidateAnswer.councilOutcome === 'split-keep-primary' ||
+        skepticStatus === 'challenged-unresolved'
+      )
+    );
+    let computedGrade = candidateAnswer && candidateAnswer.proofGrade;
+    if (!computedGrade) {
+      if (hasWeakSignal) computedGrade = 'NEEDS_REVIEW';
+      else if (lectureQuoteVerified || symbolicVerified) computedGrade = 'PROVEN';
+      else computedGrade = 'VERIFIED';
+    }
     return {
-      lectureQuote: (candidateAnswer && candidateAnswer.lectureQuote) || '',
-      lectureQuoteVerified: Boolean(candidateAnswer && candidateAnswer.lectureQuoteVerified),
+      lectureQuote,
+      lectureQuoteVerified,
       textbookPage: (candidateAnswer && candidateAnswer.textbookPage) || null,
-      symbolicVerified: Boolean(candidateAnswer && candidateAnswer.symbolicVerified),
-      skepticStatus: (candidateAnswer && candidateAnswer.skepticStatus) || 'not-run',
+      symbolicVerified,
+      skepticStatus,
       skepticNotes: (candidateAnswer && candidateAnswer.skepticNotes) || '',
-      proofGrade: (candidateAnswer && candidateAnswer.proofGrade) || (
-        (candidateAnswer && (candidateAnswer.juryQuality === 'same-family' || candidateAnswer.juryQuality === 'single-frontier'))
-          ? 'NEEDS_REVIEW'
-          : 'VERIFIED'
-      ),
+      proofGrade: computedGrade,
       ...overrides
     };
   }
@@ -56,11 +70,12 @@
         failed: !ansText,
         selectedKey: ansText || null,
         alternateKey: null,
-        confidence: ansText ? (candidateAnswer.confidence || 0.9) : 0,
+        confidence: ansText ? (typeof candidateAnswer.confidence === 'number' ? candidateAnswer.confidence : 0.9) : 0,
         reasoning: candidateAnswer.reasoning || '',
         engine: candidateAnswer.engine || 'Blind Jury',
         councilOutcome: candidateAnswer.councilOutcome || undefined,
         juryQuality: candidateAnswer.juryQuality || undefined,
+        provider: candidateAnswer.provider || undefined,
         ...propagateProofFields(candidateAnswer),
         auditNotes: ansText ? 'Verified non-empty text answer.' : 'Empty text answer rejected.'
       };
@@ -78,11 +93,12 @@
         selectedKey: hasMatches ? (candidateAnswer.selectedKey || 'select') : null,
         selectedMatches: matches,
         alternateKey: null,
-        confidence: hasMatches ? (candidateAnswer.confidence || 0.9) : 0,
+        confidence: hasMatches ? (typeof candidateAnswer.confidence === 'number' ? candidateAnswer.confidence : 0.9) : 0,
         reasoning: candidateAnswer.reasoning || '',
         engine: candidateAnswer.engine || 'Blind Jury',
         councilOutcome: candidateAnswer.councilOutcome || undefined,
         juryQuality: candidateAnswer.juryQuality || undefined,
+        provider: candidateAnswer.provider || undefined,
         ...propagateProofFields(candidateAnswer),
         auditNotes: hasMatches ? 'Verified dropdown matching answers.' : 'Missing dropdown matching selections.'
       };
@@ -126,20 +142,30 @@
         };
       }
 
+      let finalKeys = validatedKeys;
+      let multiConf = typeof candidateAnswer.confidence === 'number' ? candidateAnswer.confidence : 0.95;
+      let multiNotes = candidateAnswer.auditorCritique ? `Verified multi-select [Jury: ${candidateAnswer.auditorCritique}]` : 'Verified multi-select choices.';
       const altMatch = candidateAnswer.alternateKey
         ? question.options.find(o => o.key.toLowerCase() === String(candidateAnswer.alternateKey).toLowerCase().trim() && !validatedKeys.includes(o.key.toLowerCase()))
         : null;
       const fallbackAlt = question.options.find(o => !validatedKeys.includes(o.key.toLowerCase()));
+      const resolvedAlt = altMatch ? altMatch.key.toLowerCase() : (fallbackAlt ? fallbackAlt.key.toLowerCase() : null);
+
+      if (retryContext && retryContext.forceAlternate === true && resolvedAlt) {
+        finalKeys = [resolvedAlt];
+        multiNotes += ` [Hypothesis Shift -> '${resolvedAlt}']`;
+        multiConf = Math.max(0.75, multiConf - 0.05);
+      }
 
       return {
         verified: true,
-        selectedKey: validatedKeys[0],
-        selectedKeys: validatedKeys,
-        alternateKey: altMatch ? altMatch.key.toLowerCase() : (fallbackAlt ? fallbackAlt.key.toLowerCase() : null),
+        selectedKey: finalKeys[0],
+        selectedKeys: finalKeys,
+        alternateKey: resolvedAlt,
         originalCandidate: validatedKeys.join('+'),
-        confidence: candidateAnswer.confidence || 0.95,
+        confidence: multiConf,
         reasoning: candidateAnswer.reasoning || '',
-        auditNotes: candidateAnswer.auditorCritique ? `Verified multi-select [Jury: ${candidateAnswer.auditorCritique}]` : 'Verified multi-select choices.',
+        auditNotes: multiNotes,
         councilOutcome: candidateAnswer.councilOutcome || undefined,
         juryQuality: candidateAnswer.juryQuality || undefined,
         provider: candidateAnswer.provider || undefined,
@@ -190,7 +216,7 @@
     }
 
     let finalKey = cleanCandidateKey;
-    let confidence = candidateAnswer.confidence || 0.95;
+    let confidence = typeof candidateAnswer.confidence === 'number' ? candidateAnswer.confidence : 0.95;
     let auditNotes = 'Verified structurally against DOM options without regex overrides.';
 
     if (retryContext && retryContext.forceAlternate === true && alternateKey) {
@@ -220,24 +246,23 @@
       return { resolvedResults: auditResults, collisionDetected: false, flippedIndex: -1 };
     }
 
+    const normSel = (sel) => {
+      if (Array.isArray(sel)) return sel.map(k => String(k).toLowerCase().trim()).filter(Boolean).sort().join('+');
+      if (typeof sel === 'string' && sel.includes('+')) return sel.split('+').map(k => k.toLowerCase().trim()).filter(Boolean).sort().join('+');
+      return sel ? String(sel).toLowerCase().trim() : '';
+    };
     const pastVectors = [];
     if (Array.isArray(pastAttempts)) {
       pastAttempts.forEach(pa => {
         if (pa.selections && typeof pa.selections === 'object') {
-          const vec = questions.map(q => {
-            const sel = pa.selections[q.questionNumber] || pa.selections[q.id];
-            return sel ? String(sel).toLowerCase().trim() : '';
-          });
+          const vec = questions.map(q => normSel(pa.selections[q.questionNumber] || pa.selections[q.id]));
           pastVectors.push(vec.join(','));
         } else if (Array.isArray(pa)) {
-          pastVectors.push(pa.map(k => String(k).toLowerCase().trim()).join(','));
+          pastVectors.push(pa.map(normSel).join(','));
         }
       });
     } else if (typeof pastAttempts === 'object') {
-      const vec = questions.map(q => {
-        const sel = pastAttempts[q.questionNumber] || pastAttempts[q.id];
-        return sel ? String(sel).toLowerCase().trim() : '';
-      });
+      const vec = questions.map(q => normSel(pastAttempts[q.questionNumber] || pastAttempts[q.id]));
       pastVectors.push(vec.join(','));
     }
 
@@ -245,7 +270,8 @@
       return { resolvedResults: auditResults, collisionDetected: false, flippedIndex: -1 };
     }
 
-    const currentVectorStr = auditResults
+    const clonedResults = auditResults.map(a => (a ? { ...a } : a));
+    const currentVectorStr = clonedResults
       .map(a => {
         if (!a) return '';
         if (Array.isArray(a.selectedKeys) && a.selectedKeys.length > 0) {
@@ -257,18 +283,18 @@
     const hasCollision = pastVectors.includes(currentVectorStr);
 
     if (!hasCollision) {
-      return { resolvedResults: auditResults, collisionDetected: false, flippedIndex: -1 };
+      return { resolvedResults: clonedResults, collisionDetected: false, flippedIndex: -1 };
     }
 
     let minConfIdx = -1;
-    let minConf = 0.94;
+    let minConf = 0.95;
 
-    auditResults.forEach((res, idx) => {
-      if (res.engine === 'Mastermind Lock' || res.engine === 'Mastermind CSP (Confirmed)' || (typeof res.confidence === 'number' && res.confidence >= 0.95)) {
+    clonedResults.forEach((res, idx) => {
+      if (!res || res.engine === 'Mastermind Lock' || res.engine === 'Mastermind CSP (Confirmed)' || (typeof res.confidence === 'number' && res.confidence >= 0.95)) {
         return;
       }
       const conf = typeof res.confidence === 'number' ? res.confidence : 0.85;
-      if (conf < minConf && res && res.selectedKey && res.alternateKey && res.alternateKey !== res.selectedKey) {
+      if (conf < minConf && res.selectedKey && res.alternateKey && res.alternateKey !== res.selectedKey) {
         minConf = conf;
         minConfIdx = idx;
       }
@@ -276,23 +302,26 @@
 
     if (minConfIdx === -1) {
       return {
-        resolvedResults: auditResults,
+        resolvedResults: clonedResults,
         collisionDetected: false,
         flippedIndex: -1,
         retainedNotes: 'All answers verified with high confidence (>=0.95). Collision flipping suppressed.'
       };
     }
 
-    const target = auditResults[minConfIdx];
+    const target = clonedResults[minConfIdx];
     const prevKey = target.selectedKey;
     target.selectedKey = target.alternateKey;
+    if (Array.isArray(target.selectedKeys) && target.selectedKeys.length > 0) {
+      target.selectedKeys = [target.alternateKey];
+    }
     target.engine = 'Auditor Hypothesis Shift';
     target.reasoning = `[Retry Pivot: Shifted from (${prevKey.toUpperCase()}) to (${target.alternateKey.toUpperCase()}) to avoid repeating failed vector]`;
     target.auditNotes += ` [Collision Resolved: Q${minConfIdx + 1} '${prevKey}' -> '${target.alternateKey}']`;
     target.confidence = Math.max(0.65, (target.confidence || 0.85) - 0.15);
 
     return {
-      resolvedResults: auditResults,
+      resolvedResults: clonedResults,
       collisionDetected: true,
       flippedIndex: minConfIdx
     };
@@ -313,7 +342,15 @@
     });
     if (!challenged || challenged.failed) return auditResult;
     const verified = auditAnswer(question, challenged);
-    return (verified && !verified.failed) ? verified : auditResult;
+    if (verified && !verified.failed) return verified;
+    if (challenged.skepticStatus || challenged.skepticNotes) {
+      return {
+        ...auditResult,
+        skepticStatus: challenged.skepticStatus || auditResult.skepticStatus,
+        skepticNotes: challenged.skepticNotes || auditResult.skepticNotes
+      };
+    }
+    return auditResult;
   }
 
   function summarizeAssuranceReport(auditResults = [], questions = []) {
@@ -329,11 +366,13 @@
         reviewQuestions.push(`Q${qNum}`);
         return;
       }
-      const grade = aud.proofGrade || (
-        (aud.juryQuality === 'same-family' || aud.juryQuality === 'single-frontier' || aud.skepticStatus === 'challenged-unresolved')
-          ? 'NEEDS_REVIEW'
-          : (aud.lectureQuoteVerified || aud.symbolicVerified ? 'PROVEN' : 'VERIFIED')
-      );
+      const grade = aud.skepticStatus === 'challenged-unresolved'
+        ? 'NEEDS_REVIEW'
+        : (aud.proofGrade || (
+          (aud.juryQuality === 'same-family' || aud.juryQuality === 'single-frontier')
+            ? 'NEEDS_REVIEW'
+            : (aud.lectureQuoteVerified || aud.symbolicVerified ? 'PROVEN' : 'VERIFIED')
+        ));
       if (grade === 'PROVEN') provenCount++;
       else if (grade === 'VERIFIED') verifiedCount++;
       else {

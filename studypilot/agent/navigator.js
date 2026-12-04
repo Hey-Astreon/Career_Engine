@@ -16,11 +16,16 @@
 
   // Strictly filter only non-credit items that have NO radio button / completion tracking in AMIGO
   const NON_CREDIT_REGEX = /\b(announcements?|discussion\s*forum|interactive\s*slm|virtual\s*lab|student\s*support|planner|beSocial|e-magazine|academic\s*planner|help\s*us\s*plan|course\s*objectives|learning\s*outcomes)\b/i;
-  const NON_CURRICULUM_REGEX = NON_CREDIT_REGEX;
+
+  function isNonCredit(str) {
+    return NON_CREDIT_REGEX.test(String(str || '').replace(/[_-]+/g, ' '));
+  }
 
   function getCurriculumPlan(doc = document) {
-    if (typeof window.StudyPilotScribe !== 'undefined') {
-      return window.StudyPilotScribe.parseCurriculum(doc, window.location.href);
+    const Scribe = typeof window !== 'undefined' ? window.StudyPilotScribe : null;
+    if (Scribe && typeof Scribe.parseCurriculum === 'function') {
+      const href = typeof window !== 'undefined' && window.location ? window.location.href : '';
+      return Scribe.parseCurriculum(doc, href);
     }
     return { items: [], currentItem: null, nextItem: null, totalCount: 0 };
   }
@@ -34,7 +39,7 @@
         plan.nextItem.element.click();
         return { success: true, target: plan.nextItem.title, url: plan.nextItem.href };
       }
-      if (plan.nextItem.href) {
+      if (plan.nextItem.href && typeof window !== 'undefined') {
         window.location.href = plan.nextItem.href;
         return { success: true, target: plan.nextItem.title, url: plan.nextItem.href };
       }
@@ -48,7 +53,7 @@
         nextIncomplete.element.click();
         return { success: true, target: nextIncomplete.title, url: nextIncomplete.href };
       }
-      if (nextIncomplete.href) {
+      if (nextIncomplete.href && typeof window !== 'undefined') {
         window.location.href = nextIncomplete.href;
         return { success: true, target: nextIncomplete.title, url: nextIncomplete.href };
       }
@@ -57,48 +62,37 @@
     // Strategy 3: Standard Moodle bottom navigation link (activity-navigation)
     // ONLY follow if it points to an academic curriculum topic (not static non-credit links!)
     const nextActivityLink = doc.querySelector(
-      '#next-activity-link a, #next-activity-link, .activity-navigation .next a, a[title*="Next" i], .nav-item-next a, .activity-navigation a[title*="Next" i]'
+      '#next-activity-link a, .activity-navigation .next a, .nav-item-next a, .activity-navigation a[title*="Next" i]'
     );
     if (nextActivityLink) {
       const linkText = (nextActivityLink.innerText || nextActivityLink.textContent || (typeof nextActivityLink.getAttribute === 'function' && nextActivityLink.getAttribute('title')) || '').trim();
       const linkHref = nextActivityLink.href || (typeof nextActivityLink.getAttribute === 'function' && nextActivityLink.getAttribute('href')) || '';
-      
-      if (!NON_CURRICULUM_REGEX.test(linkText) && !NON_CURRICULUM_REGEX.test(linkHref)) {
+
+      if (!isNonCredit(linkText) && !isNonCredit(linkHref)) {
         if (typeof nextActivityLink.click === 'function') {
           nextActivityLink.click();
           return { success: true, target: linkText || 'Next Activity', url: linkHref };
         }
-        if (linkHref) {
+        if (linkHref && typeof window !== 'undefined') {
           window.location.href = linkHref;
           return { success: true, target: linkText || 'Next Activity', url: linkHref };
         }
       }
     }
 
-    // Strategy 4: Text search across all links (strictly ignoring non-curriculum links)
-    const allLinks = Array.from(doc.querySelectorAll('a.btn, .activity-navigation a, a'));
+    // Strategy 4: Text search across main-region links (strictly ignoring nav drawers, headers, footers, and non-curriculum links)
+    const allLinks = Array.from(doc.querySelectorAll('.activity-navigation a, #region-main a.btn, a.btn'));
     for (const link of allLinks) {
+      if (typeof link.closest === 'function' && link.closest('#nav-drawer, header, footer')) continue;
       const txt = (link.innerText || link.textContent || '').trim().toLowerCase();
-      const href = link.href || '';
-      if (NON_CURRICULUM_REGEX.test(txt) || NON_CURRICULUM_REGEX.test(href)) {
+      const href = link.href || (typeof link.getAttribute === 'function' && link.getAttribute('href')) || '';
+      if (!href || href === '#' || /^javascript:/i.test(href)) continue;
+      if (isNonCredit(txt) || isNonCredit(href)) {
         continue;
       }
       if (txt.includes('next activity') || txt === 'next >' || txt.includes('next chapter') || txt.includes('next topic')) {
-        link.click();
-        return { success: true, target: link.innerText.trim(), url: link.href };
-      }
-    }
-
-    // Strategy 5: Ultimate Rescue — find any incomplete academic activity across the whole course!
-    const finalRescue = findNextIncompleteActivity(doc);
-    if (finalRescue) {
-      if (finalRescue.element && typeof finalRescue.element.click === 'function') {
-        finalRescue.element.click();
-        return { success: true, target: finalRescue.title, url: finalRescue.href };
-      }
-      if (finalRescue.href) {
-        window.location.href = finalRescue.href;
-        return { success: true, target: finalRescue.title, url: finalRescue.href };
+        if (typeof link.click === 'function') link.click();
+        return { success: true, target: (link.innerText || link.textContent || '').trim(), url: href };
       }
     }
 
@@ -107,8 +101,18 @@
 
   function findNextIncompleteActivity(doc = document) {
     const plan = getCurriculumPlan(doc);
-    const incomplete = plan.items.filter(it => !it.isCompleted);
-    return incomplete[0] || null;
+    const currentUrl = typeof window !== 'undefined' && window.location ? window.location.href : '';
+    const currentIdx = plan.currentItem ? plan.items.indexOf(plan.currentItem) : -1;
+    const isNotCurrent = (it) => (
+      it &&
+      it !== plan.currentItem &&
+      !it.isCurrent &&
+      (!currentUrl || !it.href || it.href !== currentUrl)
+    );
+    const afterCurrent = currentIdx >= 0 ? plan.items.slice(currentIdx + 1) : [];
+    const beforeCurrent = currentIdx >= 0 ? plan.items.slice(0, currentIdx) : plan.items;
+    const ordered = [...afterCurrent, ...beforeCurrent];
+    return ordered.find(it => !it.isCompleted && isNotCurrent(it)) || null;
   }
 
   function findNextIncompleteQuiz(doc = document) {

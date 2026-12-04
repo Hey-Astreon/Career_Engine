@@ -13,6 +13,11 @@
 
   let activeHud = null;
   let isSolving = false;
+  let isLifecycleRunning = false;
+  let isNavigating = false;
+  const reauditingQuestions = new Set();
+  const kbWriteQueues = new Map();
+  let lastScannedQuizId = '';
   let currentQuestions = [];
   let courseContext = '';
   let currentPageMode = 'unknown';
@@ -23,10 +28,22 @@
   function getQuizId(url = window.location.href) {
     try {
       const u = new URL(url);
-      return u.searchParams.get('id') || u.searchParams.get('cmid') || 'default_quiz';
-    } catch (e) {
-      return 'default_quiz';
-    }
+      const fromUrl = u.searchParams.get('id') || u.searchParams.get('cmid');
+      if (fromUrl) return fromUrl;
+    } catch (e) {}
+    try {
+      if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+        const cmidInput = document.querySelector('input[name="cmid"]');
+        if (cmidInput && cmidInput.value) return String(cmidInput.value).trim();
+        const viewLink = document.querySelector('.breadcrumb a[href*="/mod/quiz/view.php?id="], nav a[href*="/mod/quiz/view.php?id="]');
+        const href = viewLink ? (viewLink.getAttribute('href') || viewLink.href || '') : '';
+        const m = href.match(/[?&]id=([0-9]+)/);
+        if (m) return m[1];
+      }
+      const u2 = new URL(url);
+      if (u2.searchParams.get('attempt')) return `att_${u2.searchParams.get('attempt')}`;
+    } catch (e) {}
+    return 'default_quiz';
   }
 
   function loadQuizMemory(quizId) {
@@ -99,10 +116,10 @@
   }
 
   // Course Knowledge Store (Zero-Slop Lecture RAG persisted in chrome.storage.local with localStorage fallback)
-  async function saveLectureDigestToKB(digestRecord) {
-    if (!digestRecord || !digestRecord.courseKey || !digestRecord.digest) return false;
+  function saveLectureDigestToKB(digestRecord) {
+    if (!digestRecord || !digestRecord.courseKey || !digestRecord.digest) return Promise.resolve(false);
     const key = digestRecord.courseKey;
-    const entryId = digestRecord.sectionCode || (digestRecord.activityTitle || '').toLowerCase().slice(0, 60) || String(Date.now());
+    const entryId = digestRecord.entryId || digestRecord.sectionCode || (digestRecord.activityTitle || '').toLowerCase().slice(0, 60) || String(Date.now());
     const entry = { ...digestRecord, entryId };
 
     const upsert = (arr) => {
@@ -112,28 +129,33 @@
       return list;
     };
 
-    try {
-      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-        const res = await new Promise((resolve) => {
-          chrome.storage.local.get([key], (items) => resolve(items || {}));
-        });
-        const updated = upsert(res[key]);
-        await new Promise((resolve) => {
-          chrome.storage.local.set({ [key]: updated }, () => resolve(true));
-        });
-        return true;
-      }
-    } catch (e) {}
+    const prev = kbWriteQueues.get(key) || Promise.resolve();
+    const next = prev.catch(() => {}).then(async () => {
+      try {
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+          const res = await new Promise((resolve) => {
+            chrome.storage.local.get([key], (items) => resolve(items || {}));
+          });
+          const updated = upsert(res[key]);
+          await new Promise((resolve) => {
+            chrome.storage.local.set({ [key]: updated }, () => resolve(true));
+          });
+          return true;
+        }
+      } catch (e) {}
 
-    try {
-      if (typeof localStorage !== 'undefined') {
-        const raw = localStorage.getItem(key);
-        const updated = upsert(raw ? JSON.parse(raw) : []);
-        localStorage.setItem(key, JSON.stringify(updated));
-        return true;
-      }
-    } catch (e) {}
-    return false;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const raw = localStorage.getItem(key);
+          const updated = upsert(raw ? JSON.parse(raw) : []);
+          localStorage.setItem(key, JSON.stringify(updated));
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    });
+    kbWriteQueues.set(key, next);
+    return next;
   }
 
   function resolveCurrentQuizSidebarIndex(items = [], currentUrl = '', doc = document) {
@@ -182,9 +204,12 @@
       }
     }
 
+    const extractSec = (it) => (Scribe && typeof Scribe.extractSectionCode === 'function') ? Scribe.extractSectionCode(it.title || '') : '';
     const extractEntryId = (it) => {
-      const sec = (Scribe && typeof Scribe.extractSectionCode === 'function') ? Scribe.extractSectionCode(it.title || '') : '';
-      return sec || (it.title || '').toLowerCase().slice(0, 60);
+      const sec = extractSec(it);
+      if (sec) return sec;
+      const cmMatch = String(it.href || '').match(/[?&](?:id|cmid)=([0-9]+)/);
+      return cmMatch ? `cmid_${cmMatch[1]}` : (it.title || '').toLowerCase().slice(0, 60);
     };
 
     const seen = new Set();
@@ -194,7 +219,7 @@
       if (!eid || seen.has(eid)) return false;
       seen.add(eid);
       return true;
-    }).map(it => ({ ...it, entryId: extractEntryId(it) }));
+    }).map(it => ({ ...it, sectionCode: extractSec(it), entryId: extractEntryId(it) }));
   }
 
   let lectureHarvestInFlight = null;
@@ -207,7 +232,7 @@
     let targets = getModuleLectureTargets(curriculumPlanObj, currentUrl, Scribe, document);
     if (options.onlyMatchingSection) {
       const quizSec = (Scribe && typeof Scribe.extractSectionCode === 'function')
-        ? (Scribe.extractSectionCode(courseCtx) || Scribe.extractSectionCode(document.title || '') || Scribe.extractSectionCode(currentUrl || ''))
+        ? (Scribe.extractSectionCode(document.title || '') || Scribe.extractSectionCode(courseCtx) || Scribe.extractSectionCode(currentUrl || ''))
         : '';
       const matched = quizSec ? targets.filter(t => t.sectionCode === quizSec) : [];
       targets = (matched.length > 0 ? matched : targets.slice(-2)).slice(0, 2);
@@ -221,7 +246,12 @@
         try { await lectureHarvestInFlight; } catch (e) {}
         const updatedAfterWait = await loadCourseKnowledgeEntries(Scribe, courseCtx);
         const nowIds = new Set(updatedAfterWait.map(e => e.entryId || e.sectionCode).filter(Boolean));
-        return { totalTargets: targets.length, cachedCount: targets.filter(t => nowIds.has(t.entryId)).length, newlySynced: 0, entries: updatedAfterWait };
+        return {
+          totalTargets: targets.length,
+          cachedCount: targets.filter(t => nowIds.has(t.entryId)).length,
+          newlySynced: Math.max(0, updatedAfterWait.length - existing.length),
+          entries: updatedAfterWait
+        };
       }
       return {
         totalTargets: targets.length,
@@ -291,7 +321,10 @@
               } else if (!digestRec.courseKey) {
                 digestRec.courseKey = parentCourseKey;
               }
-              if (!digestRec.sectionCode && item.entryId && /^\d+\.\d+/.test(item.entryId)) {
+              if (item.entryId) digestRec.entryId = item.entryId;
+              if (!digestRec.sectionCode && item.sectionCode) {
+                digestRec.sectionCode = item.sectionCode;
+              } else if (!digestRec.sectionCode && item.entryId && /^\d+\.\d+/.test(item.entryId)) {
                 digestRec.sectionCode = item.entryId;
               }
               await saveLectureDigestToKB(digestRec);
@@ -347,8 +380,9 @@
 
   function retrieveLectureContextForQuestion(entries, question, Scribe, courseCtx, currentUrl) {
     if (!Array.isArray(entries) || entries.length === 0) return '';
+    const docTitle = (typeof document !== 'undefined' && document.title) ? document.title : '';
     const quizSection = (Scribe && typeof Scribe.extractSectionCode === 'function')
-      ? (Scribe.extractSectionCode(courseCtx) || Scribe.extractSectionCode(document.title || '') || Scribe.extractSectionCode(currentUrl || ''))
+      ? (Scribe.extractSectionCode(docTitle) || Scribe.extractSectionCode(currentUrl || '') || Scribe.extractSectionCode(courseCtx))
       : '';
 
     const stopWords = new Set(['what', 'which', 'following', 'statement', 'statements', 'true', 'false', 'correct', 'incorrect', 'about', 'that', 'this', 'with', 'from', 'into', 'used', 'using', 'between', 'under', 'both', 'none', 'above', 'these', 'have', 'been', 'will', 'does', 'when', 'where', 'only', 'most', 'more', 'such', 'than', 'system', 'systems', 'data', 'process', 'processes', 'model', 'modeling', 'design', 'development', 'concept', 'service', 'services', 'management', 'architecture', 'feature', 'features', 'phase', 'phases', 'enterprise', 'network', 'networks', 'application', 'applications', 'level', 'based', 'standard', 'primary', 'every', 'always', 'never']);
@@ -393,7 +427,7 @@
           }
           if (inTitle) score += 2;
         });
-        if (lineHits >= 2 || score >= 4) {
+        if (lineHits >= 2 || score >= 3) {
           scoredLines.push({
             score,
             section: entry.activityTitle || entry.sectionCode || 'Course Lecture',
@@ -421,7 +455,10 @@
       const mem = loadQuizMemory(quizId);
       const currentAttemptId = attemptId || (() => {
         try {
-          return new URLSearchParams(window.location.search).get('attempt') || null;
+          const fromUrl = new URLSearchParams(window.location.search).get('attempt');
+          if (fromUrl) return fromUrl;
+          const inp = typeof document !== 'undefined' ? document.querySelector('input[name="attempt"]') : null;
+          return (inp && inp.value) ? String(inp.value).trim() : null;
         } catch (e) { return null; }
       })();
 
@@ -458,9 +495,9 @@
       const actualAttemptGrade = (lastAttempt && typeof lastAttempt.score === 'number')
         ? lastAttempt
         : gradeInfo;
-      const hasNewMoodleAttempt = typeof totalMoodleAttempts !== 'number' ||
-        totalMoodleAttempts === 0 ||
-        mem.attempts.length < totalMoodleAttempts;
+      const hasNewMoodleAttempt = typeof totalMoodleAttempts !== 'number'
+        ? true
+        : (totalMoodleAttempts === 0 ? (mem.attempts.length === 0 || Boolean(lastAttempt)) : mem.attempts.length < totalMoodleAttempts);
       if (mem.pendingSelections && hasNewMoodleAttempt && actualAttemptGrade && (actualAttemptGrade.hasGrade || typeof actualAttemptGrade.score === 'number')) {
         mem.attempts.push({
           attemptIndex: typeof totalMoodleAttempts === 'number' && totalMoodleAttempts > 0 ? totalMoodleAttempts : mem.attempts.length + 1,
@@ -482,7 +519,7 @@
         // Self-heal stale/mis-extracted prior score (e.g. if earlier DOM parser picked "Grade to pass: 15.00" instead of card score 28.00)
         const targetAttemptNum = lastAttempt && lastAttempt.attemptNumber ? lastAttempt.attemptNumber : mem.attempts.length;
         const canHealFromHighest = typeof totalMoodleAttempts !== 'number' || totalMoodleAttempts <= 1 || Boolean(lastAttempt && typeof lastAttempt.score === 'number');
-        const targetRec = mem.attempts.find(a => a && a.attemptIndex === targetAttemptNum) || mem.attempts[mem.attempts.length - 1];
+        const targetRec = mem.attempts.find(a => a && a.attemptIndex === targetAttemptNum);
         if (canHealFromHighest && targetRec && (Math.abs((targetRec.score || 0) - actualAttemptGrade.score) > 0.01 || Math.abs((targetRec.total || 0) - actualAttemptGrade.total) > 0.01)) {
           targetRec.score = actualAttemptGrade.score;
           targetRec.total = actualAttemptGrade.total;
@@ -557,14 +594,21 @@
   }
 
   // 2. Scan Page with Agents 1 (Scribe) & 5 (Navigator)
-  function scanCurrentPage() {
+  function scanCurrentPage(options = {}) {
+    const runLifecycle = options.runLifecycle !== false;
     const Scribe = window.StudyPilotScribe;
     const Navigator = window.StudyPilotNavigator;
 
     if (!Scribe) return;
 
+    const prevPageMode = currentPageMode;
     currentPageMode = Scribe.detectPageMode(document, window.location.href);
     courseContext = Scribe.extractCourseContext(document);
+    const activeQuizId = getQuizId(window.location.href);
+    if (currentPageMode !== 'quiz-attempt' || (prevPageMode && prevPageMode !== currentPageMode) || (lastScannedQuizId && lastScannedQuizId !== activeQuizId)) {
+      lastSolveState = null;
+    }
+    lastScannedQuizId = activeQuizId;
 
     if (currentPageMode === 'quiz-attempt') {
       const parsed = Scribe.parseMoodleQuestions(document);
@@ -574,28 +618,16 @@
       // Harvest Course Lecture / Study Material text into persistent local Knowledge Base for Quiz grounding
       if ((currentPageMode === 'lecture-page' || currentPageMode === 'resource-page') &&
           typeof Scribe.extractLectureDigest === 'function') {
-        let digestRecord = Scribe.extractLectureDigest(document);
-        // If outer Moodle frame is a thin stub (< 180 chars), inspect same-origin embedded iframes cleanly
-        if (!digestRecord || !digestRecord.digest || digestRecord.digest.length < 180) {
-          const iframes = document.querySelectorAll('iframe');
-          for (let i = 0; i < iframes.length; i++) {
-            try {
-              const iDoc = iframes[i].contentDocument;
-              if (iDoc && iDoc.body) {
-                const iframeDigest = Scribe.extractLectureDigest(iDoc);
-                if (iframeDigest && iframeDigest.digest && iframeDigest.digest.length >= 180) {
-                  digestRecord = {
-                    ...iframeDigest,
-                    courseKey: (digestRecord && digestRecord.courseKey) || iframeDigest.courseKey,
-                    sectionCode: (digestRecord && digestRecord.sectionCode) || iframeDigest.sectionCode,
-                    activityTitle: (digestRecord && digestRecord.activityTitle) || iframeDigest.activityTitle
-                  };
-                  break;
-                }
-              }
-            } catch (e) {}
-          }
+        const extraDocs = [];
+        const scopeRoot = document.querySelector('#region-main') || document;
+        const frames = scopeRoot.querySelectorAll('iframe, frame, object, embed');
+        for (let i = 0; i < frames.length; i++) {
+          try {
+            const fDoc = frames[i].contentDocument;
+            if (fDoc && fDoc.body) extraDocs.push(fDoc);
+          } catch (e) {}
         }
+        const digestRecord = Scribe.extractLectureDigest(document, extraDocs);
         if (digestRecord && digestRecord.digest && digestRecord.digest.length >= 120) {
           saveLectureDigestToKB(digestRecord).catch(() => {});
         }
@@ -685,12 +717,15 @@
     }
 
     // Auto-advance checks if configured
-    checkAutonomousLifecycle();
+    if (runLifecycle) {
+      checkAutonomousLifecycle();
+    }
   }
 
   // 3. Check Autonomous Lifecycle on Page Load
   function checkAutonomousLifecycle() {
-    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.sync) return;
+    if (isLifecycleRunning || typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.sync) return;
+    isLifecycleRunning = true;
 
     chrome.storage.sync.get(['sp_speed_mode', 'sp_auto_submit', 'sp_auto_advance', 'sp_groq_key', 'sp_gemini_key', 'sp_cerebras_key'], async (res) => {
       try {
@@ -945,18 +980,24 @@
 
         // Stage F: On Quiz Attempt Page (/mod/quiz/attempt.php) -> Auto-Solve Questions!
         if (currentPageMode === 'quiz-attempt' && autoAdvance && currentQuestions.length > 0 && !isSolving) {
-          if (activeHud) {
-            activeHud.setState('solving', { statusText: `Auto-Solving ${currentQuestions.length} Questions...` });
+          isSolving = true;
+          try {
+            if (activeHud) {
+              activeHud.setState('solving', { statusText: `Auto-Solving ${currentQuestions.length} Questions...` });
+            }
+            await Sentry.sleep(800);
+            await executeSwarmAutoSolve({
+              preLocked: true,
+              speedMode: (res && res.sp_speed_mode) || 'humanized',
+              autoSubmit: autoSubmit,
+              autoAdvance: autoAdvance,
+              groqApiKey: res && res.sp_groq_key,
+              geminiApiKey: res && res.sp_gemini_key,
+              cerebrasApiKey: res && res.sp_cerebras_key
+            });
+          } catch (solveErr) {
+            isSolving = false;
           }
-          await Sentry.sleep(800);
-          executeSwarmAutoSolve({
-            speedMode: (res && res.sp_speed_mode) || 'humanized',
-            autoSubmit: autoSubmit,
-            autoAdvance: autoAdvance,
-            groqApiKey: res && res.sp_groq_key,
-            geminiApiKey: res && res.sp_gemini_key,
-            cerebrasApiKey: res && res.sp_cerebras_key
-          });
           return;
         }
 
@@ -982,13 +1023,15 @@
         }
       } catch (lifecycleErr) {
         console.error('[StudyPilot] Autonomous lifecycle error:', lifecycleErr);
+      } finally {
+        isLifecycleRunning = false;
       }
     });
   }
 
   // 4. Autonomous Swarm Execution for Quizzes
   async function executeSwarmAutoSolve(config = {}) {
-    if (isSolving || currentQuestions.length === 0) return;
+    if ((!config.preLocked && isSolving) || currentQuestions.length === 0) return;
     isSolving = true;
 
     if (activeHud) {
@@ -1065,6 +1108,9 @@
           });
         }
         const syncStatus = await harvestMissingModuleLectures(Scribe, courseContext, curriculumPlan, window.location.href, { timeoutMs: 5000, waitExisting: true });
+        if (activeHud && syncStatus && syncStatus.totalTargets > 0 && typeof activeHud.updateRagStatus === 'function') {
+          activeHud.updateRagStatus({ cached: syncStatus.cachedCount, total: syncStatus.totalTargets, newlySynced: syncStatus.newlySynced });
+        }
         courseKnowledgeEntries = (syncStatus && Array.isArray(syncStatus.entries) && syncStatus.entries.length > 0)
           ? syncStatus.entries
           : await loadCourseKnowledgeEntries(Scribe, courseContext);
@@ -1333,7 +1379,9 @@
           if (activeHud) {
             activeHud.addSolvedLog({
               questionNumber: q.questionNumber,
+              questionDomId: q.id,
               selectedKey: 'SKIP',
+              proofGrade: 'NEEDS_REVIEW',
               reasoning: (consensus && consensus.reasoning) || 'No answer options could be parsed for this question.',
               engine: 'Auditor Safety Guard'
             });
@@ -1483,9 +1531,25 @@
             }
             const recoveryOk = await Sentry.actuateSelection(parsedQ, consensus, speedMode);
             if (recoveryOk) {
+              const targetIdx = currentQuestions.findIndex(cq => String(cq.questionNumber) === String(parsedQ.questionNumber));
+              if (targetIdx !== -1) finalAudits[targetIdx] = consensus;
               const rec = buildSelectionRecord(parsedQ, consensus, (missing.questionNumber || 1) - 1);
               currentSelections[rec.key] = rec.chosenKey;
               currentSelectionMeta[rec.key] = rec.meta;
+              if (activeHud && typeof activeHud.updateSolvedLog === 'function') {
+                const disp = (parsedQ.isMultipleChoice && Array.isArray(consensus.selectedKeys) && consensus.selectedKeys.length > 0)
+                  ? consensus.selectedKeys.map(k => String(k).toUpperCase()).join('+')
+                  : String(consensus.selectedKey).toUpperCase();
+                activeHud.updateSolvedLog(parsedQ.questionNumber, {
+                  selectedKey: disp,
+                  reasoning: consensus.reasoning,
+                  engine: consensus.engine,
+                  proofGrade: consensus.proofGrade || 'VERIFIED',
+                  lectureQuote: consensus.lectureQuote || '',
+                  lectureQuoteVerified: Boolean(consensus.lectureQuoteVerified),
+                  textbookPage: consensus.textbookPage || null
+                });
+              }
             }
           }
           saveQuizSelections(currentQuizId, currentSelections, currentSelectionMeta, pastAttempts.length + 1);
@@ -1534,11 +1598,13 @@
 
   // 5. Lecture & Navigation Helpers
   async function completeVideoAndNext() {
+    if (isNavigating) return;
+    isNavigating = true;
     const Sentry = window.StudyPilotSentry;
     const Navigator = window.StudyPilotNavigator;
 
     if (activeHud) {
-      activeHud.setState('solving', { statusText: 'Completing lecture video...' });
+      activeHud.setState('submitting', { statusText: 'Completing lecture video...' });
     }
 
     if (Sentry) {
@@ -1546,22 +1612,27 @@
     }
 
     if (activeHud) {
-      activeHud.setState('complete', { statusText: 'Video complete! Advancing...' });
+      activeHud.setState('submitting', { statusText: 'Video complete! Advancing...' });
     }
 
     if (Navigator) {
       setTimeout(() => {
+        isNavigating = false;
         Navigator.navigateToNextActivity(document);
       }, 800);
+    } else {
+      isNavigating = false;
     }
   }
 
   async function markDoneAndNext() {
+    if (isNavigating) return;
+    isNavigating = true;
     const Sentry = window.StudyPilotSentry;
     const Navigator = window.StudyPilotNavigator;
 
     if (activeHud) {
-      activeHud.setState('solving', { statusText: 'Marking topic as done...' });
+      activeHud.setState('submitting', { statusText: 'Marking topic as done...' });
     }
 
     if (Sentry && typeof Sentry.clickMarkAsDone === 'function') {
@@ -1569,13 +1640,16 @@
     }
 
     if (activeHud) {
-      activeHud.setState('complete', { statusText: 'Topic Done! Advancing...' });
+      activeHud.setState('submitting', { statusText: 'Topic Done! Advancing...' });
     }
 
     if (Navigator) {
       setTimeout(() => {
+        isNavigating = false;
         Navigator.navigateToNextActivity(document);
       }, 800);
+    } else {
+      isNavigating = false;
     }
   }
 
@@ -1646,7 +1720,7 @@
     }
 
     if (request.action === 'SCAN_QUESTIONS') {
-      scanCurrentPage();
+      scanCurrentPage({ runLifecycle: false });
       sendResponse({
         courseTitle: courseContext,
         questionsCount: currentQuestions.length,
@@ -1657,25 +1731,60 @@
     }
   });
 
-  // Auto-scan and auto-mount HUD on page load
+  // Auto-scan and auto-mount HUD on page load + bfcache + Moodle modal updates
   setTimeout(() => {
     toggleStudyPilotHUD(true);
   }, 250);
 
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pageshow', (e) => {
+      if (e && e.persisted && !isSolving) {
+        scanCurrentPage({ runLifecycle: true });
+      }
+    });
+  }
+
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    let domRescanTimer = null;
+    const observer = new MutationObserver((mutations) => {
+      if (isSolving) return;
+      const relevant = mutations.some((m) =>
+        Array.from(m.addedNodes || []).some((n) => n && n.nodeType === 1 && n.id !== 'studypilot-root' && (
+          (n.classList && (n.classList.contains('modal') || n.classList.contains('moodle-dialogue') || n.classList.contains('que'))) ||
+          (typeof n.querySelector === 'function' && n.querySelector('.modal.show, .moodle-dialogue, .que'))
+        ))
+      );
+      if (!relevant) return;
+      if (domRescanTimer) clearTimeout(domRescanTimer);
+      domRescanTimer = setTimeout(() => {
+        if (!isSolving) scanCurrentPage({ runLifecycle: false });
+      }, 300);
+    });
+    if (document.body) {
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
   async function reAuditSingleQuestion(questionNumber) {
-    if (!lastSolveState || !Array.isArray(lastSolveState.questions)) return null;
-    const idx = lastSolveState.questions.findIndex(q => String(q.questionNumber) === String(questionNumber));
+    if (isSolving || !lastSolveState || !Array.isArray(lastSolveState.questions)) return null;
+    const solveSnapshot = lastSolveState;
+    const idx = solveSnapshot.questions.findIndex(q => String(q.questionNumber) === String(questionNumber));
     if (idx === -1) return null;
 
-    const q = lastSolveState.questions[idx];
+    const q = solveSnapshot.questions[idx];
     const qNum = String(q.questionNumber || idx + 1);
+    if (reauditingQuestions.has(qNum)) return null;
+    reauditingQuestions.add(qNum);
     const Scholar = window.StudyPilotScholar;
     const Auditor = window.StudyPilotAuditor;
     const Sentry = window.StudyPilotSentry;
-    if (!Scholar || !Auditor || !Sentry) return null;
+    if (!Scholar || !Auditor || !Sentry) {
+      reauditingQuestions.delete(qNum);
+      return null;
+    }
 
-    const currentAudit = lastSolveState.audits[idx];
-    const lectureCtx = (lastSolveState.ragByQNum && lastSolveState.ragByQNum[qNum]) || '';
+    const currentAudit = solveSnapshot.audits[idx];
+    const lectureCtx = (solveSnapshot.ragByQNum && solveSnapshot.ragByQNum[qNum]) || '';
     if (activeHud && typeof activeHud.updateSolvedLog === 'function') {
       activeHud.updateSolvedLog(questionNumber, { reauditing: true });
     }
@@ -1687,9 +1796,11 @@
             courseContext,
             candidate: currentAudit,
             lectureDigest: lectureCtx,
-            config: lastSolveState.config || {}
+            config: solveSnapshot.config || {}
           })
         : null;
+
+      if (isSolving || lastSolveState !== solveSnapshot) return null;
 
       let nextAudit = currentAudit;
       if (refreshed && !refreshed.failed) {
@@ -1697,15 +1808,15 @@
         if (checked && !checked.failed) nextAudit = checked;
       }
 
-      const speedMode = (lastSolveState.config && lastSolveState.config.speedMode) || 'humanized';
+      const speedMode = (solveSnapshot.config && solveSnapshot.config.speedMode) || 'humanized';
       const actuatedOk = await Sentry.actuateSelection(q, nextAudit, speedMode);
-      lastSolveState.audits[idx] = nextAudit;
+      solveSnapshot.audits[idx] = nextAudit;
 
-      if (typeof lastSolveState.buildSelectionRecord === 'function') {
-        const rec = lastSolveState.buildSelectionRecord(q, nextAudit, idx);
-        lastSolveState.selections[rec.key] = rec.chosenKey;
-        lastSolveState.selectionMeta[rec.key] = rec.meta;
-        saveQuizSelections(lastSolveState.quizId, lastSolveState.selections, lastSolveState.selectionMeta, lastSolveState.pastAttemptsCount);
+      if (typeof solveSnapshot.buildSelectionRecord === 'function') {
+        const rec = solveSnapshot.buildSelectionRecord(q, nextAudit, idx);
+        solveSnapshot.selections[rec.key] = rec.chosenKey;
+        solveSnapshot.selectionMeta[rec.key] = rec.meta;
+        saveQuizSelections(solveSnapshot.quizId, solveSnapshot.selections, solveSnapshot.selectionMeta, solveSnapshot.pastAttemptsCount);
       }
 
       const displayKey = (q.isMultipleChoice && Array.isArray(nextAudit.selectedKeys) && nextAudit.selectedKeys.length > 0)
@@ -1727,7 +1838,7 @@
         });
       }
       if (activeHud && typeof activeHud.updateAssuranceReport === 'function' && typeof Auditor.summarizeAssuranceReport === 'function') {
-        activeHud.updateAssuranceReport(Auditor.summarizeAssuranceReport(lastSolveState.audits, lastSolveState.questions));
+        activeHud.updateAssuranceReport(Auditor.summarizeAssuranceReport(solveSnapshot.audits, solveSnapshot.questions));
       }
       return nextAudit;
     } catch (e) {
@@ -1735,6 +1846,8 @@
         activeHud.updateSolvedLog(questionNumber, { reauditing: false });
       }
       return null;
+    } finally {
+      reauditingQuestions.delete(qNum);
     }
   }
 

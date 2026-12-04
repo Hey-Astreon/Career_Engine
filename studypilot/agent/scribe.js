@@ -28,10 +28,12 @@
     // 1. Extract full breadcrumb hierarchy if present (e.g. Course > Module > Topic)
     const breadcrumbContainer = doc.querySelector('nav.breadcrumb, .breadcrumb, ol.breadcrumb, nav[aria-label*="breadcrumb" i]');
     if (breadcrumbContainer) {
-      const items = Array.from(breadcrumbContainer.querySelectorAll('li, a, span'))
+      const liEls = Array.from(breadcrumbContainer.querySelectorAll('li'));
+      const rawEls = liEls.length > 0 ? liEls : Array.from(breadcrumbContainer.querySelectorAll('a, span'));
+      const items = rawEls
         .map(el => (el.innerText || el.textContent || '').trim())
         .filter(t => t.length > 1 && !['home', 'my courses', 'courses', 'amigo dashboard', '/', '»', '>', '·'].includes(t.toLowerCase()));
-      
+
       const uniqueItems = Array.from(new Set(items));
       if (uniqueItems.length > 0) {
         parts.push(uniqueItems.join(' > '));
@@ -50,6 +52,12 @@
     const docTitle = doc.title ? doc.title.split('|')[0].trim() : '';
 
     if (parts.length > 0) {
+      const bc = parts[0];
+      if (courseText && !bc.toLowerCase().includes(courseText.toLowerCase())) {
+        parts.push(courseText);
+      } else if (titleText && !bc.toLowerCase().includes(titleText.toLowerCase())) {
+        parts.push(titleText);
+      }
       return parts.join(' | ');
     }
 
@@ -112,7 +120,7 @@
       const qtextEl = node.querySelector('.qtext, .formulation .qtext, .formulation');
       if (!qtextEl) return;
 
-      // Extract question text while preserving code formatting, table rows/columns, and image alt descriptions
+      // Extract question text while preserving code formatting, table rows/columns, inline selects, math, and image alt descriptions
       let questionText = '';
       const extractStructuredQText = (rootEl) => {
         if (!rootEl) return '';
@@ -123,21 +131,40 @@
           if (ansSection && typeof ansSection.remove === 'function') ansSection.remove();
           if (typeof working.querySelectorAll === 'function') {
             try {
+              const createText = (s) => (working.ownerDocument && typeof working.ownerDocument.createTextNode === 'function')
+                ? working.ownerDocument.createTextNode(s)
+                : null;
+              Array.from(working.querySelectorAll('.mjx-assistive-mml, .MathJax_Preview')).forEach(el => {
+                if (typeof el.remove === 'function') el.remove();
+              });
+              Array.from(working.querySelectorAll('script[type*="math/tex"]')).forEach(sc => {
+                const tex = (sc.textContent || '').trim();
+                const tNode = tex ? createText(` $${tex}$ `) : null;
+                if (tNode && sc.parentNode) sc.parentNode.replaceChild(tNode, sc);
+              });
+              Array.from(working.querySelectorAll('select')).forEach((sel, sIdx) => {
+                const tNode = createText(` [Blank ${sIdx + 1}] `);
+                if (tNode && sel.parentNode) sel.parentNode.replaceChild(tNode, sel);
+              });
               Array.from(working.querySelectorAll('img')).forEach(img => {
                 const alt = (img.getAttribute && (img.getAttribute('alt') || img.getAttribute('title'))) || img.alt || '';
-                if (alt && typeof working.ownerDocument?.createTextNode === 'function' && img.parentNode) {
-                  img.parentNode.replaceChild(working.ownerDocument.createTextNode(` [Image: ${alt}] `), img);
-                }
+                const tNode = alt ? createText(` [Image: ${alt}] `) : null;
+                if (tNode && img.parentNode) img.parentNode.replaceChild(tNode, img);
               });
               Array.from(working.querySelectorAll('td, th')).forEach(cell => {
-                if (typeof working.ownerDocument?.createTextNode === 'function' && cell.nextElementSibling) {
-                  cell.appendChild(working.ownerDocument.createTextNode(' | '));
-                }
+                const tNode = cell.nextElementSibling ? createText(' | ') : null;
+                if (tNode) cell.appendChild(tNode);
+              });
+              Array.from(working.querySelectorAll('tr, p, br, pre')).forEach(el => {
+                const tNode = createText('\n');
+                if (tNode && el.tagName === 'BR' && el.parentNode) el.parentNode.replaceChild(tNode, el);
+                else if (tNode) el.appendChild(tNode);
               });
             } catch (e) {}
           }
         }
-        return (working.innerText || working.textContent || '').replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
+        const raw = (working.innerText || working.textContent || '').replace(/\u00A0/g, ' ');
+        return raw.split(/\r?\n/).map(line => line.replace(/[ \t]+/g, ' ').trim()).filter(Boolean).join('\n').trim();
       };
 
       const pureQText = node.querySelector('.qtext');
@@ -192,7 +219,13 @@
         }
         if (!label) label = optNode;
 
-        const rawText = (label.innerText || label.textContent || '').trim();
+        let rawText = (label.innerText || label.textContent || '').trim();
+        if (!rawText && typeof label.querySelector === 'function') {
+          const optImg = label.querySelector('img[alt], img[title]');
+          if (optImg) {
+            rawText = (optImg.getAttribute('alt') || optImg.getAttribute('title') || '').trim();
+          }
+        }
 
         // Robust Option Key & Text Extraction (Immune to Leading Numbers in CleanText)
         // 1. Check for dedicated Moodle answer number element (e.g. <span class="answernumber">a. </span>)
@@ -218,7 +251,7 @@
         if (!key) {
           // Strictly match single letter a-z followed by dot, paren or brackets: e.g. "a. ", "(b) ", "C) "
           // NEVER match numbers [0-9] so numeric options like "1.5 degrees" or "2.0 PUE" are NOT corrupted!
-          const letterMatch = rawText.match(/^(?:[([]?([a-z])[)\]\.]|\b([a-z])[\.\)])\s+(.*)/i);
+          const letterMatch = rawText.match(/^(?:[([]?([a-z])[)\]\.]|\b([a-z])[\.\)])\s+([\s\S]*)/i);
           if (letterMatch) {
             key = (letterMatch[1] || letterMatch[2]).toLowerCase();
             cleanText = letterMatch[3].trim();
@@ -252,8 +285,12 @@
       let textInputElement = null;
       let selectControls = [];
       if (options.length === 0 && typeof node.querySelector === 'function') {
-        const txtInput = node.querySelector('input[type="text"], textarea');
-        if (txtInput && !txtInput.disabled) {
+        const txtInput = node.querySelector('.answer input[type="text"], .answer input[type="number"], .answer textarea, .qtext input[type="text"], .qtext input[type="number"], input[type="text"], input[type="number"], textarea');
+        const isTextControl = Boolean(txtInput && (
+          txtInput.tagName === 'TEXTAREA' ||
+          (txtInput.tagName === 'INPUT' && (!txtInput.type || txtInput.type === 'text' || txtInput.type === 'number'))
+        ));
+        if (isTextControl && !txtInput.disabled && !txtInput.readOnly) {
           questionType = 'text';
           textInputElement = txtInput;
         } else if (typeof node.querySelectorAll === 'function') {
@@ -276,6 +313,9 @@
                 if (!rowPrompt && sel.id && typeof doc.querySelector === 'function') {
                   const lbl = doc.querySelector(`label[for="${sel.id}"]`);
                   if (lbl) rowPrompt = (lbl.innerText || lbl.textContent || '').replace(/\s+/g, ' ').trim();
+                }
+                if (!rowPrompt && questionText.includes(`[Blank ${sIdx + 1}]`)) {
+                  rowPrompt = `Blank ${sIdx + 1}`;
                 }
               } catch (e) {}
 
@@ -429,7 +469,7 @@
                         isUrlActive(href, currentUrl);
 
       items.push({
-        title: rawText.replace(/^[✓○o\s]+/, '').trim(),
+        title: rawText.replace(/^[✓○\s]+|^o(?=\s)/, '').trim(),
         rawTitle: rawText,
         href,
         isQuiz,
@@ -538,17 +578,18 @@
       const text = stripPassThreshold(tr.innerText || tr.textContent || '');
       if (!/attempt\s*\d+/i.test(text)) return;
 
-      const marksMatch = text.match(/marks?[^:\d]*:\s*([0-9\.]+)\s*(?:\/|\s*out of\s*)\s*([0-9\.]+)/i) ||
-                         text.match(/([0-9\.]+)\s*\/\s*([0-9\.]+)/);
-      const gradeMatch = text.match(/grade[^:\d]*:\s*([0-9\.]+)\s*(?:\/|\s*out of\s*)\s*([0-9\.]+)/i);
+      const marksMatch = text.match(/marks?[^0-9\n]*([0-9\.]+)\s*(?:\/|\s*out of\s*)\s*([0-9\.]+)/i);
+      const gradeMatch = text.match(/grade[^0-9\n]*([0-9\.]+)\s*(?:\/|\s*out of\s*)\s*([0-9\.]+)/i);
+      const ratioFallback = !marksMatch && !gradeMatch ? text.match(/\b([0-9]+\.[0-9]+|[0-9]{1,3})\s*\/\s*([0-9]+\.[0-9]+|[0-9]{1,3})\b(?!\s*\/\s*\d)/) : null;
 
       const attemptMatch = text.match(/attempt\s*([0-9]+)/i);
       const attemptNum = attemptMatch ? parseInt(attemptMatch[1], 10) : attempts.length + 1;
 
-      if ((marksMatch || gradeMatch) && !seenAttemptNumbers.has(attemptNum)) {
+      if ((marksMatch || gradeMatch || ratioFallback) && !seenAttemptNumbers.has(attemptNum)) {
         seenAttemptNumbers.add(attemptNum);
-        const score = marksMatch ? parseFloat(marksMatch[1]) : (gradeMatch ? parseFloat(gradeMatch[1]) : 0);
-        const total = marksMatch ? parseFloat(marksMatch[2]) : (gradeMatch ? parseFloat(gradeMatch[2]) : 0);
+        const primary = marksMatch || gradeMatch || ratioFallback;
+        const score = parseFloat(primary[1]);
+        const total = parseFloat(primary[2]);
         attempts.push({
           attemptNumber: attemptNum,
           score,
@@ -587,12 +628,13 @@
         const attemptNum = attemptMatch ? parseInt(attemptMatch[1], 10) : attempts.length + 1;
         if (seenAttemptNumbers.has(attemptNum)) return;
 
-        const marksMatch = txt.match(/marks?[^:\d]*\s*([0-9\.]+)\s*\/\s*([0-9\.]+)/i);
-        const gradeMatch = txt.match(/grade[^:\d]*\s*([0-9\.]+)\s*(?:out of|\/)\s*([0-9\.]+)/i);
+        const marksMatch = txt.match(/marks?[^0-9\n]*([0-9\.]+)\s*(?:out of|\/)\s*([0-9\.]+)/i);
+        const gradeMatch = txt.match(/grade[^0-9\n]*([0-9\.]+)\s*(?:out of|\/)\s*([0-9\.]+)/i);
         if (marksMatch || gradeMatch) {
           seenAttemptNumbers.add(attemptNum);
-          const score = marksMatch ? parseFloat(marksMatch[1]) : parseFloat(gradeMatch[1]);
-          const total = marksMatch ? parseFloat(marksMatch[2]) : parseFloat(gradeMatch[2]);
+          const primary = marksMatch || gradeMatch;
+          const score = parseFloat(primary[1]);
+          const total = parseFloat(primary[2]);
           attempts.push({
             attemptNumber: attemptNum,
             score,
@@ -607,16 +649,18 @@
     // Sort by attempt number ascending
     attempts.sort((a, b) => a.attemptNumber - b.attemptNumber);
 
-    // --- Phase 144: Enhanced Stagnation & Regression Detection ---
+    // --- Phase 144: Enhanced Stagnation & Regression Detection (Normalized by Percentage) ---
     let isStagnant = false;
     let consecutiveStagnantCount = 0;
     let consecutiveZeroCount = 0;
     let scoreRegressed = false;
     let bestScore = 0;
+    let bestPercentage = 0;
 
-    // Compute best historical score and consecutive-zero trailing count
+    // Compute best historical score & percentage
     for (const a of attempts) {
       if (a.score > bestScore) bestScore = a.score;
+      if (a.percentage > bestPercentage) bestPercentage = a.percentage;
     }
     // Count trailing zero-score attempts (from newest backward)
     for (let i = attempts.length - 1; i >= 0; i--) {
@@ -631,21 +675,20 @@
       const last = attempts[attempts.length - 1];
       const prev = attempts[attempts.length - 2];
 
-      // Classic stagnation: two equal consecutive scores (not perfect)
-      if (Math.abs(last.score - prev.score) < 0.01 && last.percentage < 99) {
+      // Classic stagnation: two equal consecutive percentages (not perfect)
+      if (Math.abs(last.percentage - prev.percentage) < 0.5 && last.percentage < 99) {
         consecutiveStagnantCount = 1;
         if (attempts.length >= 3) {
           const prev2 = attempts[attempts.length - 3];
-          if (Math.abs(prev.score - prev2.score) < 0.01) {
+          if (Math.abs(prev.percentage - prev2.percentage) < 0.5) {
             consecutiveStagnantCount = 2;
           }
         }
         isStagnant = true;
       }
 
-      // Score regression: latest score is less than 50% of the best historical score
-      // e.g. 5/10 on Attempt 1 → 0/10 on Attempt 2 = regression (0 < 0.5 * 5)
-      if (bestScore > 0 && last.score < bestScore * 0.5 && last.percentage < 99) {
+      // Score regression: latest percentage is less than 50% of the best historical percentage
+      if (bestPercentage > 0 && last.percentage < bestPercentage * 0.5 && last.percentage < 99) {
         scoreRegressed = true;
       }
     }

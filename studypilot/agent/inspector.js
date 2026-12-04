@@ -31,9 +31,17 @@
    * and verifies real DOM state (.checked / live .value / <select> selection).
    */
   function verifyAllQuestionsAttempted(doc = document) {
-    const questionNodes = Array.from(
-      doc.querySelectorAll('.que.multichoice, .que.truefalse, .que.shortanswer, .que, div[id^="question-"]')
+    const rawNodes = Array.from(
+      doc.querySelectorAll('.que:not(.description), div.que[id^="question-"]')
     );
+    const fallbackNodes = rawNodes.length > 0
+      ? rawNodes
+      : Array.from(doc.querySelectorAll('div[id^="question-"]:not([id$="-description"])'));
+    const questionNodes = fallbackNodes.filter((n) => {
+      if (n.classList && n.classList.contains('description')) return false;
+      const parentQue = typeof n.parentElement?.closest === 'function' ? n.parentElement.closest('.que, div[id^="question-"]') : null;
+      return !parentQue;
+    });
 
     const unattempted = [];
     const verified = [];
@@ -52,37 +60,41 @@
             const inClear = typeof inp.closest === 'function' && inp.closest('.qtype_multichoice_clearchoice');
             return val !== '-1' && !inClear && !inp.disabled;
           });
+        const textInputs = Array.from(node.querySelectorAll('input[type="text"], input[type="number"], textarea')).filter(el =>
+          !el.disabled && !el.readOnly && el.type !== 'radio' && el.type !== 'checkbox' && el.type !== 'hidden'
+        );
+        const selects = Array.from(node.querySelectorAll('.answer select, select')).filter(s =>
+          !s.disabled && (s.tagName === 'SELECT' || Array.isArray(s.options))
+        );
+
         const realChecked = radiosAndChecks.find(inp => Boolean(inp.checked));
-        if (realChecked) {
+        const radiosOk = radiosAndChecks.length === 0 || Boolean(realChecked);
+        const textOk = textInputs.length === 0 || textInputs.some(el => String(el.value || '').trim().length > 0);
+        const selectsOk = selects.length === 0 || selects.every(s => s.value !== undefined && s.value !== null && String(s.value).trim() !== '' && String(s.value).trim() !== '0');
+
+        if ((radiosAndChecks.length > 0 || textInputs.length > 0 || selects.length > 0) && radiosOk && textOk && selectsOk) {
           isAttempted = true;
-          checkedInput = realChecked;
-        } else if (radiosAndChecks.length === 0) {
-          // Check text/numerical inputs (live .value property!) or dropdown selects
-          const textInputs = Array.from(node.querySelectorAll('input[type="text"], textarea')).filter(el => !el.disabled);
-          if (textInputs.length > 0) {
-            isAttempted = textInputs.some(el => String(el.value || '').trim().length > 0);
-            checkedInput = textInputs.find(el => String(el.value || '').trim().length > 0) || null;
-          } else {
-            const selects = Array.from(node.querySelectorAll('.answer select, select')).filter(s => !s.disabled);
-            if (selects.length > 0) {
-              isAttempted = selects.every(s => s.value !== undefined && s.value !== null && String(s.value).trim() !== '' && String(s.value).trim() !== '0');
-              checkedInput = isAttempted ? selects[0] : null;
-            }
-          }
+          checkedInput = realChecked || textInputs.find(el => String(el.value || '').trim().length > 0) || selects[0] || null;
         }
       } else {
         // Lightweight mock fallback: explicitly filter out value="-1" and loose UI icon classes
         const candidate = node.querySelector(
           'input[type="radio"]:checked:not([value="-1"]), input[type="checkbox"]:checked'
         );
-        if (candidate && String(candidate.value || '') !== '-1') {
+        if (candidate && String(candidate.value || '') !== '-1' && !candidate.disabled) {
           isAttempted = true;
           checkedInput = candidate;
         } else {
-          const textCandidate = node.querySelector('input[type="text"], textarea');
-          if (textCandidate && String(textCandidate.value || '').trim().length > 0) {
+          const textCandidate = node.querySelector('input[type="text"], input[type="number"], textarea');
+          if (textCandidate && !textCandidate.disabled && String(textCandidate.value || '').trim().length > 0) {
             isAttempted = true;
             checkedInput = textCandidate;
+          } else {
+            const selCandidate = node.querySelector('select');
+            if (selCandidate && !selCandidate.disabled && selCandidate.value && String(selCandidate.value).trim() !== '0') {
+              isAttempted = true;
+              checkedInput = selCandidate;
+            }
           }
         }
       }
@@ -130,7 +142,7 @@
       if (/^question\s+status/i.test(txt)) return;
       checkedRows++;
       if (/\b(?:not\s*yet\s*answered|incomplete\s*answer|not\s*complete)\b/i.test(txt)) {
-        const qMatch = txt.match(/^\s*(\d+)/);
+        const qMatch = txt.match(/^\s*(?:question\s*)?(\d+)/i);
         unansweredRows.push({
           questionNumber: qMatch ? parseInt(qMatch[1], 10) : checkedRows,
           rawText: txt
@@ -154,8 +166,9 @@
       });
     }
 
+    const isSummaryPage = typeof window !== 'undefined' && window.location && /summary\.php/i.test(window.location.href || '');
     return {
-      isAllAnswered: unansweredRows.length === 0,
+      isAllAnswered: unansweredRows.length === 0 && (!isSummaryPage || checkedRows > 0),
       unansweredRows,
       totalRows: checkedRows
     };
@@ -172,7 +185,9 @@
       : null;
     let headingText = pageHeading ? (pageHeading.innerText || pageHeading.textContent || '').trim() : '';
     if (!headingText && doc && typeof doc.querySelectorAll === 'function') {
-      const hNodes = Array.from(doc.querySelectorAll('h1, h2, h3, .page-header-headings h1'));
+      const hNodes = Array.from(doc.querySelectorAll('h1, h2, h3, .page-header-headings h1')).filter(el =>
+        !(typeof el.closest === 'function' && el.closest('#nav-drawer, .drawer-content, header, footer'))
+      );
       if (hNodes.length > 0) {
         headingText = (hNodes[0].innerText || hNodes[0].textContent || '').trim();
       }
@@ -255,14 +270,14 @@
         hasMainPracticeNotice = true;
       }
 
-      // Check for "Grade to pass: 15.00 out of 30.00"
-      const passMatch = txt.match(/grade\s*to\s*pass[^:\d]*:\s*([0-9\.]+)/i);
+      // Check for "Grade to pass: 15.00 out of 30.00" or table cells
+      const passMatch = txt.match(/grade\s*to\s*pass[^:\d]*[:\s]\s*([0-9\.]+)/i);
       if (passMatch) {
         gradeToPass = parseFloat(passMatch[1]);
       }
 
-      // Check for explicit "Attempts allowed: 3"
-      const allowedMatch = txt.match(/attempts\s*allowed[^:\d]*:\s*([0-9]+)/i);
+      // Check for explicit "Attempts allowed: 3" or table cells
+      const allowedMatch = txt.match(/attempts\s*allowed[^:\d]*[:\s]\s*([0-9]+)/i);
       if (allowedMatch) {
         attemptsAllowed = parseInt(allowedMatch[1], 10);
         if (attemptsAllowed <= 3) {
@@ -272,13 +287,13 @@
     }
 
     // Check count of finished attempts in BOTH Moodle table rows AND AMIGO Bootstrap attempt cards.
-    // A row/heading must reference an actual "Attempt <n>" label; table headers are ignored.
     const seenAttemptNumbers = new Set();
     const attemptRows = doc.querySelectorAll('.generaltable tbody tr, .quizattemptsummary tbody tr');
     if (attemptRows && attemptRows.length > 0) {
       Array.from(attemptRows).forEach(tr => {
         const rowText = (tr.innerText || tr.textContent || '').trim();
-        const m = rowText.match(/\battempt\s*([0-9]+)\b/i);
+        if (/\b(?:in\s*progress|preview)\b/i.test(rowText)) return;
+        const m = rowText.match(/\battempt\s*([0-9]+)\b/i) || rowText.match(/^\s*([0-9]{1,2})\s+(?:finished|submitted|completed)/i);
         if (m) seenAttemptNumbers.add(parseInt(m[1], 10));
       });
     }
@@ -317,12 +332,14 @@
     if (isPracticeQuiz) {
       return {
         isHighStakes: false,
-        attemptsAllowed: Infinity,
-        attemptsUsed: 0,
-        attemptsRemaining: Infinity,
-        gradeToPass: null,
-        canSafelyAttempt: true,
-        stakesLabel: '⚡ Standard Practice Quiz (Unlimited Attempts)'
+        attemptsAllowed,
+        attemptsUsed,
+        attemptsRemaining: Number.isFinite(attemptsAllowed) ? Math.max(0, attemptsAllowed - attemptsUsed) : Infinity,
+        gradeToPass,
+        canSafelyAttempt: Number.isFinite(attemptsAllowed) ? attemptsUsed < attemptsAllowed : true,
+        stakesLabel: Number.isFinite(attemptsAllowed)
+          ? `⚡ Practice Quiz (${attemptsUsed}/${attemptsAllowed} Attempts Used)`
+          : '⚡ Standard Practice Quiz (Unlimited Attempts)'
       };
     }
 
@@ -338,7 +355,9 @@
       canSafelyAttempt,
       stakesLabel: isHighStakes 
         ? `🛡️ High-Stakes Assessment (${attemptsUsed}/${attemptsAllowed} Attempts Used)`
-        : '⚡ Standard Practice Quiz (Unlimited Attempts)'
+        : (Number.isFinite(attemptsAllowed)
+          ? `⚡ Quiz (${attemptsUsed}/${attemptsAllowed} Attempts Used)`
+          : '⚡ Standard Practice Quiz (Unlimited Attempts)')
     };
   }
 

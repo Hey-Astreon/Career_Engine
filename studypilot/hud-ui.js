@@ -405,6 +405,7 @@
     }
 
     mount() {
+      this._onDragEnd();
       // 1. Remove any previous instance cleanly to guarantee no duplicate ShadowRoot DOMException
       const existing = document.getElementById('studypilot-root');
       if (existing) {
@@ -451,6 +452,7 @@
     }
 
     updateScanResult(scanData) {
+      const prevMode = this.pageMode;
       this.data.courseTitle = scanData.courseTitle || this.data.courseTitle;
       this.data.questionsCount = scanData.questionsCount || 0;
       this.data.isQuiz = scanData.isQuiz || false;
@@ -469,6 +471,14 @@
       if (scanData.ragStatus !== undefined) {
         this.data.ragStatus = scanData.ragStatus;
       }
+      if ((prevMode && prevMode !== this.pageMode) || (!this.data.isQuiz && this.pageMode !== 'quiz-attempt')) {
+        this.state = 'idle';
+        this.errorMessage = '';
+        this.data.statusText = 'Ready';
+        this.data.logs = [];
+        this.data.assurance = null;
+        this.data.solvedCount = 0;
+      }
       this.render();
     }
 
@@ -483,6 +493,8 @@
     }
 
     resetSolveState() {
+      this.state = 'idle';
+      this.data.statusText = 'Ready';
       this.data.logs = [];
       this.data.assurance = null;
       this.data.solvedCount = 0;
@@ -492,7 +504,14 @@
 
     setState(newState, payload = {}) {
       this.state = newState;
-      if (payload.statusText) this.data.statusText = payload.statusText;
+      if (newState !== 'error') {
+        this.errorMessage = '';
+      }
+      if (payload.statusText !== undefined) {
+        this.data.statusText = payload.statusText;
+      } else if (newState === 'idle') {
+        this.data.statusText = 'Ready';
+      }
       if (typeof payload.current !== 'undefined') this.data.solvedCount = payload.current;
       if (payload.error) this.errorMessage = payload.error;
       this.render();
@@ -573,11 +592,13 @@
     restorePosition() {
       if (!this.container) return;
       try {
-        const savedLeft = sessionStorage.getItem('sp_hud_left');
-        const savedTop = sessionStorage.getItem('sp_hud_top');
-        if (savedLeft && savedTop) {
-          this.container.style.left = savedLeft;
-          this.container.style.top = savedTop;
+        const savedLeft = parseFloat(sessionStorage.getItem('sp_hud_left'));
+        const savedTop = parseFloat(sessionStorage.getItem('sp_hud_top'));
+        if (Number.isFinite(savedLeft) && Number.isFinite(savedTop)) {
+          const maxLeft = Math.max(10, (window.innerWidth || 1200) - 370);
+          const maxTop = Math.max(10, (window.innerHeight || 800) - 100);
+          this.container.style.left = `${Math.max(10, Math.min(maxLeft, savedLeft))}px`;
+          this.container.style.top = `${Math.max(10, Math.min(maxTop, savedTop))}px`;
           this.container.style.right = 'auto';
           this.container.style.bottom = 'auto';
         }
@@ -586,6 +607,9 @@
 
     render() {
       if (!this.container) return;
+
+      const prevLogEl = this.shadow && this.shadow.querySelector('.sp-log-container');
+      const prevScrollTop = prevLogEl ? prevLogEl.scrollTop : 0;
 
       const isBusy = this.state === 'solving' || this.state === 'submitting';
       const pct = this.data.questionsCount > 0 ? Math.round((this.data.solvedCount / this.data.questionsCount) * 100) : 0;
@@ -639,25 +663,29 @@
         );
 
         if (this.data.gradeInfo && this.data.gradeInfo.hasGrade) {
+          const safeGradeText = this.escapeHtml(this.data.gradeInfo.gradeText);
           if (this.data.gradeInfo.isPerfect) {
-            badgeText = `Full Marks (${this.data.gradeInfo.gradeText})`;
+            badgeText = `Full Marks (${safeGradeText})`;
             badgeClass = 'sp-badge review';
-            subtitleText = `✓ Score: ${this.data.gradeInfo.gradeText} (100% Perfect)`;
+            subtitleText = `✓ Score: ${safeGradeText} (100% Perfect)`;
           } else if (isHighStakes && isPassing) {
             const allUsed = this.data.stakes && this.data.stakes.attemptsRemaining <= 0;
-            badgeText = allUsed ? `Final Grade: ${this.data.gradeInfo.gradeText}` : `Score Banked: ${this.data.gradeInfo.gradeText}`;
+            badgeText = allUsed ? `Final Grade: ${safeGradeText}` : `Score Banked: ${safeGradeText}`;
             badgeClass = 'sp-badge lecture';
             subtitleText = allUsed
-              ? `✓ Final Grade Locked: ${this.data.gradeInfo.gradeText} (${Math.round(this.data.gradeInfo.percentage)}%) • Assessment Complete`
-              : `✓ Highest Grade Banked: ${this.data.gradeInfo.gradeText} (${Math.round(this.data.gradeInfo.percentage)}%) • Moodle keeps best score • Safe to retry`;
+              ? `✓ Final Grade Locked: ${safeGradeText} (${Math.round(this.data.gradeInfo.percentage)}%) • Assessment Complete`
+              : `✓ Highest Grade Banked: ${safeGradeText} (${Math.round(this.data.gradeInfo.percentage)}%) • Moodle keeps best score • Safe to retry`;
           } else if (this.data.isStagnant) {
             badgeText = isHighStakes ? 'Stagnant Score' : 'Paused for Review';
             badgeClass = 'sp-badge busy';
-            subtitleText = `⚠️ Paused: ${this.data.gradeInfo.gradeText} across ${this.data.attemptsCount || 2}+ attempts • Manual review required`;
+            subtitleText = `⚠️ Paused: ${safeGradeText} across ${this.data.attemptsCount || 2}+ attempts • Manual review required`;
           } else {
             badgeText = isHighStakes ? 'Needs Passing Grade' : 'Needs Re-Attempt';
             badgeClass = 'sp-badge busy';
-            subtitleText = `⚠️ Score: ${this.data.gradeInfo.gradeText} (${Math.round(this.data.gradeInfo.percentage)}%) • Target: ${isHighStakes ? (this.data.stakes.gradeToPass ? `${this.data.stakes.gradeToPass} to pass` : '50% to pass') : '100%'}`;
+            const safePassTarget = this.data.stakes && this.data.stakes.gradeToPass
+              ? `${this.escapeHtml(String(this.data.stakes.gradeToPass))} to pass`
+              : '50% to pass';
+            subtitleText = `⚠️ Score: ${safeGradeText} (${Math.round(this.data.gradeInfo.percentage)}%) • Target: ${isHighStakes ? safePassTarget : '100%'}`;
           }
         } else {
           badgeText = this.data.hasModalStartBtn ? 'Start Timed Attempt' : (isHighStakes ? 'High-Stakes Portal' : 'Quiz Portal');
@@ -780,7 +808,7 @@
           ${(this.data.stakes && (this.data.stakes.attemptsRemaining <= 0 || !this.data.stakes.canSafelyAttempt)) || (!this.data.hasAttemptBtn && this.data.gradeInfo && this.data.gradeInfo.hasGrade) ? `
             ${this.data.nextActivityTitle ? `
               <button class="sp-action-btn" id="sp-next-btn">
-                <span>▶ Assessment Finished (${this.data.gradeInfo && this.data.gradeInfo.hasGrade ? this.data.gradeInfo.gradeText : 'All Attempts Used'}) • Proceed to Next Topic</span>
+                <span>▶ Assessment Finished (${this.data.gradeInfo && this.data.gradeInfo.hasGrade ? this.escapeHtml(this.data.gradeInfo.gradeText) : 'All Attempts Used'}) • Proceed to Next Topic</span>
               </button>
             ` : `
               <div class="sp-status-card" style="margin-bottom: 8px;">
@@ -791,7 +819,7 @@
             ${(this.data.stakes && this.data.stakes.isHighStakes && this.data.gradeInfo && ((this.data.gradeInfo.total > 0 && this.data.gradeInfo.score / this.data.gradeInfo.total >= 0.5) || (this.data.stakes.gradeToPass && this.data.gradeInfo.score >= this.data.stakes.gradeToPass))) ? `
               ${this.data.nextActivityTitle ? `
                 <button class="sp-action-btn" id="sp-next-btn">
-                  <span>▶ Accept ${this.data.gradeInfo.gradeText} & Advance to Next Topic</span>
+                  <span>▶ Accept ${this.escapeHtml(this.data.gradeInfo.gradeText)} & Advance to Next Topic</span>
                 </button>
               ` : ''}
               ${this.data.hasAttemptBtn && this.data.stakes && (this.data.stakes.attemptsAllowed - this.data.stakes.attemptsUsed > 0) ? `
@@ -880,7 +908,9 @@
                 <div class="sp-log-reason">${this.escapeHtml(log.reasoning)}</div>
                 ${log.lectureQuoteVerified && log.lectureQuote ? `
                   <div class="sp-log-quote">📖 ${log.textbookPage ? `p.${this.escapeHtml(String(log.textbookPage))}: ` : ''}"${this.escapeHtml(log.lectureQuote)}"</div>
-                ` : ''}
+                ` : (log.textbookPage ? `
+                  <div class="sp-log-quote">📖 Textbook p.${this.escapeHtml(String(log.textbookPage))}</div>
+                ` : '')}
                 ${grade === 'NEEDS_REVIEW' && log.skepticNotes ? `
                   <div style="font-size: 10px; color: #b45309;">⚠️ ${this.escapeHtml(log.skepticNotes)}</div>
                 ` : ''}
@@ -896,6 +926,11 @@
         ` : ''}
       `;
 
+      if (prevScrollTop > 0) {
+        const nextLogEl = this.shadow && this.shadow.querySelector('.sp-log-container');
+        if (nextLogEl) nextLogEl.scrollTop = prevScrollTop;
+      }
+
       // Wire Event Listeners
       const headerEl = this.shadow.getElementById('sp-hud-header');
       if (headerEl) {
@@ -910,7 +945,7 @@
       const solveBtn = this.shadow.getElementById('sp-solve-btn');
       if (solveBtn) {
         solveBtn.onclick = () => {
-          chrome.storage.sync.get(['sp_speed_mode', 'sp_auto_submit', 'sp_auto_advance', 'sp_groq_key', 'sp_gemini_key', 'sp_cerebras_key'], (res) => {
+          const trigger = (res) => {
             const config = {
               speedMode: (res && res.sp_speed_mode) || 'humanized',
               autoSubmit: (res && typeof res.sp_auto_submit !== 'undefined') ? res.sp_auto_submit === true : true,
@@ -922,7 +957,12 @@
             if (typeof window.__STUDYPILOT_AUTO_SOLVE__ === 'function') {
               window.__STUDYPILOT_AUTO_SOLVE__(config);
             }
-          });
+          };
+          if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync && typeof chrome.storage.sync.get === 'function') {
+            chrome.storage.sync.get(['sp_speed_mode', 'sp_auto_submit', 'sp_auto_advance', 'sp_groq_key', 'sp_gemini_key', 'sp_cerebras_key'], trigger);
+          } else {
+            trigger({});
+          }
         };
       }
 

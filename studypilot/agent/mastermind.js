@@ -71,10 +71,28 @@
     return String(text || '').toLowerCase().replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
   }
 
+  function resolveKeyFromText(rawText, q) {
+    if (!rawText || !q || !Array.isArray(q.options) || q.options.length === 0) return null;
+    if (q.isMultipleChoice) {
+      const parts = String(rawText).split(/\s*\|\s*/).map(normalizeOptionText).filter(Boolean);
+      if (parts.length === 0) return null;
+      const matched = parts.map(p => q.options.find(o => normalizeOptionText(o.cleanText) === p));
+      if (matched.every(Boolean)) {
+        return Array.from(new Set(matched.map(o => String(o.key).toLowerCase().trim()))).sort().join('+');
+      }
+      return null;
+    }
+    const needle = normalizeOptionText(rawText);
+    if (!needle) return null;
+    const m = q.options.find(o => normalizeOptionText(o.cleanText) === needle);
+    return m ? String(m.key).toLowerCase().trim() : null;
+  }
+
   function buildQuestionSig(question) {
     if (!question) return '';
     if (question.questionSig) return String(question.questionSig);
-    return normalizeOptionText(question.questionText || '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    const norm = normalizeOptionText(question.questionText || '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    return norm.length <= 140 ? norm : `${norm.slice(0, 100)}__${norm.slice(-40)}`;
   }
 
   function resolveMetaForQuestion(meta, q, qNum) {
@@ -202,7 +220,8 @@
       triedVectorsSet.add(vecStr);
 
       const score = typeof pa.score === 'number' ? pa.score : 0;
-      const total = typeof pa.total === 'number' && pa.total > 0 ? pa.total : (questions.length || 1);
+      const fallbackTotal = questions.reduce((s, q) => s + (Number.isFinite(Number(q && q.marks)) ? Number(q.marks) : 1), 0) || 1;
+      const total = typeof pa.total === 'number' && pa.total > 0 ? pa.total : fallbackTotal;
       const percentage = typeof pa.percentage === 'number' ? pa.percentage : (score / total) * 100;
 
       attemptsData.push({
@@ -261,10 +280,11 @@
             eliminated[diff.qNum].add(diff.key1);
             eliminated[diff.qNum].add(diff.key2);
 
-            if (questions.length === 2 && Math.abs(a1.score - 1.0) < 0.01) {
-              const otherQ = questions.find(q => String(q.questionNumber || q.id) !== String(diff.qNum));
-              if (otherQ) {
-                const otherQNum = String(otherQ.questionNumber || otherQ.id);
+            if (questions.length === 2 && Math.abs(a1.percentage - 50) < 1.5 && a1.score > 0) {
+              const otherIdx = questions.findIndex((q, qi) => String(q.questionNumber || qi + 1) !== String(diff.qNum));
+              if (otherIdx !== -1) {
+                const otherQ = questions[otherIdx];
+                const otherQNum = String(otherQ.questionNumber || otherIdx + 1);
                 if (a1.selections[otherQNum] && !eliminated[otherQNum].has(a1.selections[otherQNum])) {
                   confirmedCorrect[otherQNum] = a1.selections[otherQNum];
                 }
@@ -307,18 +327,22 @@
       const qNum = String(q.questionNumber || i + 1);
       const elimSet = analysis.eliminated[qNum] || new Set();
       eliminatedKeys[qNum] = Array.from(elimSet);
+      const elimSingleKeys = new Set();
+      elimSet.forEach(k => {
+        if (!String(k).includes('+')) elimSingleKeys.add(String(k).toLowerCase().trim());
+      });
       eliminatedTexts[qNum] = (q.options || [])
-        .filter(o => elimSet.has(o.key.toLowerCase().trim()))
+        .filter(o => elimSingleKeys.has(o.key.toLowerCase().trim()))
         .map(o => o.cleanText)
         .filter(Boolean);
 
       // Map cached/past perfect solutions cleanly too
       if (!confirmedKeys[qNum] && analysis.vaultResolved) {
-        const entry = analysis.vaultResolved[qNum] || analysis.vaultResolved[q.id];
+        const qSig = buildQuestionSig(q);
+        const entry = (qSig && analysis.vaultResolved[qSig]) || analysis.vaultResolved[qNum] || analysis.vaultResolved[q.id];
         if (entry && typeof entry === 'object' && entry.text && Array.isArray(q.options)) {
-          const needle = normalizeOptionText(entry.text);
-          const m = q.options.find(o => normalizeOptionText(o.cleanText).includes(needle));
-          if (m) confirmedKeys[qNum] = m.key.toLowerCase();
+          const resolved = resolveKeyFromText(entry.text, q);
+          if (resolved) confirmedKeys[qNum] = resolved;
         } else if (entry && entry.key) {
           confirmedKeys[qNum] = String(entry.key).toLowerCase();
         } else if (typeof entry === 'string') {
@@ -359,24 +383,21 @@
       const resolvedAudits = candidateAudits.map((aud, i) => {
         const q = questions[i] || {};
         const qNum = String(q.questionNumber || i + 1);
-        const entry = cachedPerfect[qNum] || cachedPerfect[q.id];
-        let correctKey = aud.selectedKey;
+        const qSig = buildQuestionSig(q);
+        const entry = (qSig && cachedPerfect[qSig]) || cachedPerfect[qNum] || cachedPerfect[q.id];
+        let correctKey = null;
         if (entry && typeof entry === 'object') {
-          if (q.isMultipleChoice && entry.text && Array.isArray(q.options)) {
-            const keys = String(entry.text).split(/\s*\|\s*/).map(normalizeOptionText).filter(Boolean)
-              .map(p => q.options.find(o => normalizeOptionText(o.cleanText) === p))
-              .filter(Boolean)
-              .map(o => o.key.toLowerCase());
-            if (keys.length > 0) correctKey = Array.from(new Set(keys)).sort().join('+');
-          } else if (entry.text && Array.isArray(q.options)) {
-            const needle = normalizeOptionText(entry.text);
-            const textMatch = q.options.find(o => normalizeOptionText(o.cleanText).includes(needle));
-            correctKey = textMatch ? textMatch.key.toLowerCase() : (entry.key || aud.selectedKey);
-          } else if (entry.key) {
+          if (entry.text && Array.isArray(q.options)) {
+            correctKey = resolveKeyFromText(entry.text, q);
+          }
+          if (!correctKey && entry.key && !entry.text) {
             correctKey = entry.key;
           }
         } else if (typeof entry === 'string') {
           correctKey = entry;
+        }
+        if (!correctKey) {
+          return aud;
         }
         let resolvedSelectedKey = correctKey;
         let resolvedSelectedKeys = aud.selectedKeys;
@@ -459,17 +480,18 @@
     });
 
     // 4. Construct the Next Permutation Vector (Strict Single-Variable Invariant)
-    // Start strictly with the best known selections as the foundation
+    // Start strictly with the best known selections as the foundation; only apply confirmedCorrect
+    // if bestAttempt already scored 0 or matched it, so we never mutate 2 variables at once when score > 0!
     const nextSelections = {};
     questions.forEach((q, i) => {
       const qNum = String(q.questionNumber || i + 1);
-      if (confirmedCorrect[qNum]) {
+      const candKey = candidateAudits[i] && candidateAudits[i].selectedKey
+        ? String(candidateAudits[i].selectedKey).toLowerCase().trim()
+        : 'a';
+      if (confirmedCorrect[qNum] && (bestAttempt.score <= 0.01 || bestAttempt.selections[qNum] === confirmedCorrect[qNum])) {
         nextSelections[qNum] = confirmedCorrect[qNum];
       } else {
-        const candKey = candidateAudits[i] && candidateAudits[i].selectedKey
-          ? String(candidateAudits[i].selectedKey).toLowerCase().trim()
-          : 'a';
-        nextSelections[qNum] = bestAttempt.selections[qNum] || candKey;
+        nextSelections[qNum] = bestAttempt.selections[qNum] || confirmedCorrect[qNum] || candKey;
       }
     });
 
@@ -548,7 +570,15 @@
 
         if (confirmedCorrect[qNum]) continue; // Already solved!
 
-        const availableOptions = (q.options || []).map(o => o.key.toLowerCase().trim());
+        const baseOpts = (q.options || []).map(o => o.key.toLowerCase().trim());
+        const availableOptions = [...baseOpts];
+        if (q.isMultipleChoice && baseOpts.length >= 2) {
+          for (let aIdx = 0; aIdx < baseOpts.length; aIdx++) {
+            for (let bIdx = aIdx + 1; bIdx < baseOpts.length; bIdx++) {
+              availableOptions.push(`${baseOpts[aIdx]}+${baseOpts[bIdx]}`);
+            }
+          }
+        }
         const currentChoice = nextSelections[qNum];
         const candAudit = candidateAudits[i];
         const preferredCandKey = candAudit && candAudit.selectedKey ? String(candAudit.selectedKey).toLowerCase().trim() : null;
@@ -581,19 +611,21 @@
       }
     }
 
-    // Fallback: If no single-variable permutation was found, find any untried vector combination
+    // Fallback: If no single-variable permutation was found, shift all eliminated/colliding slots to untried valid options
     if (!permutedQNum) {
       for (let i = 0; i < questions.length; i++) {
         const q = questions[i];
         const qNum = String(q.questionNumber || i + 1);
+        if (confirmedCorrect[qNum]) continue;
         const availableOptions = (q.options || []).map(o => o.key.toLowerCase().trim());
-        const validOpts = availableOptions.filter(o => !eliminated[qNum].has(o));
-        const chosenAlt = pickAiPreferredValidOption(validOpts, candidateAudits[i]);
-        if (chosenAlt && !validOpts.includes(nextSelections[qNum])) {
+        const validOpts = availableOptions.filter(o => !eliminated[qNum].has(o) && o !== nextSelections[qNum]);
+        const chosenAlt = pickAiPreferredValidOption(validOpts, candidateAudits[i], nextSelections[qNum]);
+        if (chosenAlt) {
           nextSelections[qNum] = chosenAlt;
           permutedQNum = qNum;
           permutedToKey = chosenAlt;
-          break;
+          const testVec = questions.map((tq, ti) => nextSelections[String(tq.questionNumber || ti + 1)]).join(',');
+          if (!triedVectorsSet.has(testVec)) break;
         }
       }
     }
@@ -603,7 +635,7 @@
       const q = questions[i];
       const qNum = String(q.questionNumber || i + 1);
       let chosenKey = nextSelections[qNum];
-      if (!chosenKey || eliminated[qNum].has(chosenKey)) {
+      if (!chosenKey || (bestAttempt.score <= 0.01 && eliminated[qNum].has(chosenKey))) {
         const availableOptions = (q.options || []).map(o => o.key.toLowerCase().trim());
         const validOpts = availableOptions.filter(optKey => !eliminated[qNum].has(optKey));
         const candAlt = pickAiPreferredValidOption(validOpts, aud);
@@ -683,7 +715,7 @@
       const selMap = normalizeSelections(pa, questions);
       triedVectorsSet.add(questions.map((q, i) => selMap[String(q.questionNumber || i + 1)] || '').join(','));
       if (typeof pa.score === 'number' && typeof pa.total === 'number' && pa.total > 0) {
-        if (!bestAnchor || pa.score > bestAnchor.score) {
+        if (!bestAnchor || pa.score >= bestAnchor.score) {
           bestAnchor = { raw: pa, selMap, score: pa.score, total: pa.total };
         }
       }
@@ -708,15 +740,16 @@
 
     questions.forEach((q, idx) => {
       const qNum = String(q.questionNumber || idx + 1);
-      const qMarks = Number(q.marks) || 1;
+      const qMarks = Number.isFinite(Number(q.marks)) ? Number(q.marks) : 1;
       const priorMeta = resolveMetaForQuestion(meta, q, qNum);
       const priorKey = bestAnchor.selMap[qNum] || null;
       const priorText = (priorMeta && priorMeta.selectedText) ||
         (priorKey && Array.isArray(q.options)
-          ? (q.options.find(o => o.key.toLowerCase() === priorKey)?.cleanText || '')
+          ? String(priorKey).split('+').map(pk => q.options.find(o => o.key.toLowerCase().trim() === pk.trim())?.cleanText || '').filter(Boolean).join(' | ')
           : '');
       const currRagChars = Number(currentRagLengths[qNum] || 0);
-      const isImmune = Boolean(priorKey && qMarks > (missingGap + 0.01));
+      const supportsPartialCredit = Boolean(q.isMultipleChoice || q.questionType === 'select');
+      const isImmune = Boolean(priorKey && !supportsPartialCredit && qMarks > (missingGap + 0.01));
 
       if (isImmune) {
         let resolvedKeys;
@@ -768,7 +801,7 @@
         riskScore
       };
       priorByQNum[qNum] = info;
-      if (!isImmune && priorKey) {
+      if (!isImmune) {
         suspectRanking.push(info);
       }
     });
