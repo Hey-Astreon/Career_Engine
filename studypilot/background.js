@@ -1068,7 +1068,7 @@ async function resolveEffectiveDigest(courseContext, question, existingDigest = 
       if (retrieved && retrieved.contextText) {
         topBookPages = retrieved.topPages || [];
         effectiveDigest = effectiveDigest
-          ? `${retrieved.contextText}\n\n${effectiveDigest}`.slice(0, 4200)
+          ? `${effectiveDigest}\n\n${retrieved.contextText}`.slice(0, 4800)
           : retrieved.contextText;
       }
     }

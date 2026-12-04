@@ -204,7 +204,14 @@
       return { totalTargets: 0, cachedCount: 0, newlySynced: 0, entries: await loadCourseKnowledgeEntries(Scribe, courseCtx) };
     }
 
-    const targets = getModuleLectureTargets(curriculumPlanObj, currentUrl, Scribe, document);
+    let targets = getModuleLectureTargets(curriculumPlanObj, currentUrl, Scribe, document);
+    if (options.onlyMatchingSection) {
+      const quizSec = (Scribe && typeof Scribe.extractSectionCode === 'function')
+        ? (Scribe.extractSectionCode(courseCtx) || Scribe.extractSectionCode(document.title || '') || Scribe.extractSectionCode(currentUrl || ''))
+        : '';
+      const matched = quizSec ? targets.filter(t => t.sectionCode === quizSec) : [];
+      targets = (matched.length > 0 ? matched : targets.slice(-2)).slice(0, 2);
+    }
     const existing = await loadCourseKnowledgeEntries(Scribe, courseCtx);
     const cachedIds = new Set(existing.map(e => e.entryId || e.sectionCode).filter(Boolean));
     const missing = targets.filter(t => !cachedIds.has(t.entryId));
@@ -850,8 +857,11 @@
 
           // Subcase C1: Imperfect Practice Quiz (Autonomous Mastermind Delta Solving on UNLIMITED practice attempts only)
           if (!stakes.isHighStakes && gradeInfo.hasGrade && !gradeInfo.isPerfect && attemptBtn && stakes.canSafelyAttempt) {
-            const statusMsg = isMastermindDeltaTest
-              ? `🧠 Mastermind AI: Delta isolated on Attempt 2 (${attemptsHistory.bestScore}→${gradeInfo.score}). Launching Attempt 3 to lock 10/10!`
+            const latestGradeScore = attemptsHistory.lastAttempt && typeof attemptsHistory.lastAttempt.score === 'number'
+              ? attemptsHistory.lastAttempt.score
+              : gradeInfo.score;
+            const statusMsg = (isMastermindDeltaTest && hasScoreRegressed)
+              ? `🧠 Mastermind AI: Delta isolated on Attempt 2 (${attemptsHistory.bestScore}→${latestGradeScore}). Launching Attempt 3 to lock 10/10!`
               : `🧠 Mastermind AI: Score is ${gradeInfo.gradeText}. Auto-Permuting Attempt ${attemptsHistory.attempts.length + 1} for 10/10...`;
             if (activeHud) {
               activeHud.setState('submitting', { 
@@ -1029,7 +1039,7 @@
     const lastAttemptSelections = pastAttempts.length > 0 ? pastAttempts[pastAttempts.length - 1].selections : null;
 
     try {
-      // Phase 0: Textbook-First Knowledge Check (skip 24-URL AMIGO scrape when bundled textbook covers course)
+      // Phase 0: Textbook-First Knowledge Check + Fast Targeted AMIGO Section Sync (for Case Studies not in PDF)
       const bookStatus = await queryTextbookStatus(courseContext);
       let courseKnowledgeEntries = [];
       if (bookStatus && bookStatus.available && bookStatus.match) {
@@ -1042,7 +1052,10 @@
             newlySynced: 0
           });
         }
-        courseKnowledgeEntries = await loadCourseKnowledgeEntries(Scribe, courseContext);
+        const sectionSync = await harvestMissingModuleLectures(Scribe, courseContext, curriculumPlan, window.location.href, { timeoutMs: 2500, onlyMatchingSection: true });
+        courseKnowledgeEntries = (sectionSync && Array.isArray(sectionSync.entries) && sectionSync.entries.length > 0)
+          ? sectionSync.entries
+          : await loadCourseKnowledgeEntries(Scribe, courseContext);
       } else {
         if (activeHud) {
           activeHud.setState('solving', {
