@@ -80,7 +80,7 @@ let nvidiaQuotaExhaustedUntil = 0;
 let cerebrasQuotaExhaustedUntil = 0;
 const modelCooldowns = new Map(); // "provider:model" -> unblock timestamp (ms)
 
-const GROQ_MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'openai/gpt-oss-safeguard-20b'];
+const GROQ_MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
 const CEREBRAS_MODELS = ['llama-3.3-70b', 'gpt-oss-120b'];
 const FRONTIER_GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
 const LITE_GEMINI_MODELS = ['gemini-3.1-flash-lite-preview', 'gemini-flash-lite-latest'];
@@ -386,9 +386,9 @@ function isModelOnCooldown(provider, modelName) {
 }
 
 function markModelCooldown(provider, modelName, status, retryAfterMs = null) {
-  // Permanent endpoint/auth/quota errors (401/402/403/404): 5m; rate-limit 429: honor Retry-After (1.5s-20s) or 15s burst cooldown; 502/503/504: 20s; transient 400: 10s.
+  // Permanent endpoint/auth/quota/payload errors (401/402/403/404/413): 5m; rate-limit 429: honor Retry-After (1.5s-15s) or 8s burst cooldown; 502/503/504: 20s; bad_json (422): 45s; transient 400: 10s.
   let ttlMs = 10000;
-  if (status === 401 || status === 402 || status === 403 || status === 404) {
+  if (status === 401 || status === 402 || status === 403 || status === 404 || status === 413) {
     ttlMs = 300000;
     if (status === 402 || status === 403) {
       if (provider === 'gemini' || provider === 'gemini-lite') geminiQuotaExhaustedUntil = Date.now() + 300000;
@@ -399,6 +399,8 @@ function markModelCooldown(provider, modelName, status, retryAfterMs = null) {
     ttlMs = (typeof retryAfterMs === 'number' && retryAfterMs > 0)
       ? Math.min(15000, Math.max(1500, retryAfterMs))
       : 8000;
+  } else if (status === 422) {
+    ttlMs = 45000;
   } else if (status === 502 || status === 503 || status === 504) {
     ttlMs = 20000;
   }
@@ -965,10 +967,10 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
         }
       }
       diagnostics.push(`${provider}/${modelName}:bad_json`);
-      markModelCooldown(provider, modelName, 400);
+      markModelCooldown(provider, modelName, 422);
     } else {
       diagnostics.push(`${provider}/${modelName}:${res.status}`);
-      if ([400, 401, 402, 403, 404, 429, 502, 503, 504].includes(res.status)) {
+      if ([400, 401, 402, 403, 404, 413, 429, 502, 503, 504].includes(res.status)) {
         const retryAfterMs = res.status === 429 ? parseRetryAfterMs(res) : null;
         markModelCooldown(provider, modelName, res.status, retryAfterMs);
       }
@@ -989,7 +991,7 @@ function getProviderSlots(userConfig = {}) {
     { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 10000 },
     { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 10000 },
     { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: (Date.now() > cerebrasQuotaExhaustedUntil) ? (userConfig.cerebrasApiKey || '') : '', timeoutMs: 7500 },
-    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 7500 },
+    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 10000 },
     { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 7500 }
   ].filter(slot => Boolean(slot.apiKey));
 }

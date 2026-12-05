@@ -1642,8 +1642,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(background.GROQ_MODELS).toEqual([
         "openai/gpt-oss-120b",
         "qwen/qwen3.8-27b",
-        "openai/gpt-oss-20b",
-        "openai/gpt-oss-safeguard-20b"
+        "openai/gpt-oss-20b"
       ]);
       expect(background.solveWithAcademicHeuristics).toBeUndefined();
 
