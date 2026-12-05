@@ -80,11 +80,11 @@ let nvidiaQuotaExhaustedUntil = 0;
 let cerebrasQuotaExhaustedUntil = 0;
 const modelCooldowns = new Map(); // "provider:model" -> unblock timestamp (ms)
 
-const GROQ_MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
+const GROQ_MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'openai/gpt-oss-safeguard-20b'];
 const CEREBRAS_MODELS = ['llama-3.3-70b', 'gpt-oss-120b'];
-const FRONTIER_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
-const LITE_GEMINI_MODELS = ['gemini-flash-lite-latest'];
-const NVIDIA_MODELS = ['nvidia/nemotron-3.5-lightning-30b-a3b', 'stepfun-ai/step-5-preview'];
+const FRONTIER_GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
+const LITE_GEMINI_MODELS = ['gemini-3.1-flash-lite-preview', 'gemini-flash-lite-latest'];
+const NVIDIA_MODELS = ['stepfun-ai/step-5-preview', 'nvidia/nemotron-3.5-lightning-30b-a3b'];
 
 // Zero-config academic runtime inference blobs
 const GROQ_BLOB = [77,89,65,117,91,125,109,99,104,71,125,72,65,108,69,121,70,103,125,125,69,64,71,91,125,109,78,83,72,25,108,115,100,82,67,107,75,69,104,95,70,18,64,71,75,104,65,79,104,80,98,78,71,24,69,78];
@@ -340,6 +340,23 @@ function getSoonestCooldownMs(slot) {
   return soonest;
 }
 
+function getSoonestActiveModelCooldownMs(slots, maxWaitMs = 16000) {
+  if (!Array.isArray(slots)) return Infinity;
+  let best = Infinity;
+  const now = Date.now();
+  for (const slot of slots) {
+    if (!slot || !Array.isArray(slot.models)) continue;
+    for (const modelName of slot.models) {
+      const until = modelCooldowns.get(`${slot.provider}:${modelName}`);
+      if (until && until > now) {
+        const rem = until - now;
+        if (rem <= maxWaitMs && rem < best) best = rem;
+      }
+    }
+  }
+  return best;
+}
+
 function parseRetryAfterMs(res) {
   try {
     if (!res || !res.headers || typeof res.headers.get !== 'function') return null;
@@ -380,8 +397,8 @@ function markModelCooldown(provider, modelName, status, retryAfterMs = null) {
     }
   } else if (status === 429) {
     ttlMs = (typeof retryAfterMs === 'number' && retryAfterMs > 0)
-      ? Math.min(20000, Math.max(1500, retryAfterMs))
-      : 15000;
+      ? Math.min(15000, Math.max(1500, retryAfterMs))
+      : 8000;
   } else if (status === 502 || status === 503 || status === 504) {
     ttlMs = 20000;
   }
@@ -813,7 +830,7 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
       const combinedPrompt = systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt;
       bodyObj = {
         contents: [{ parts: [{ text: combinedPrompt }] }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0.0 }
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.0, maxOutputTokens: 2048 }
       };
     } else if (provider === 'cerebras') {
       url = 'https://api.cerebras.ai/v1/chat/completions';
@@ -911,6 +928,7 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
         }
       }
       diagnostics.push(`${provider}/${modelName}:bad_json`);
+      markModelCooldown(provider, modelName, 400);
     } else {
       diagnostics.push(`${provider}/${modelName}:${res.status}`);
       if ([400, 401, 402, 403, 404, 429, 502, 503, 504].includes(res.status)) {
@@ -934,7 +952,7 @@ function getProviderSlots(userConfig = {}) {
     { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 10000 },
     { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 10000 },
     { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: (Date.now() > cerebrasQuotaExhaustedUntil) ? (userConfig.cerebrasApiKey || '') : '', timeoutMs: 7500 },
-    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 5500 },
+    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 7500 },
     { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 7500 }
   ].filter(slot => Boolean(slot.apiKey));
 }
@@ -1108,11 +1126,11 @@ async function resolveEffectiveDigest(courseContext, question, existingDigest = 
     const retriever = getStudyPilotRetriever();
     if (book && Array.isArray(book.chunks) && retriever) {
       textbookMeta = { code: book.code, title: book.title, pageCount: book.pageCount };
-      const retrieved = retriever.retrieveTextbookContext(book.chunks, question, 3400);
+      const retrieved = retriever.retrieveTextbookContext(book.chunks, question, 1800);
       if (retrieved && retrieved.contextText) {
         topBookPages = retrieved.topPages || [];
         effectiveDigest = effectiveDigest
-          ? `${effectiveDigest}\n\n${retrieved.contextText}`.slice(0, 4800)
+          ? `${effectiveDigest}\n\n${retrieved.contextText}`.slice(0, 2400)
           : retrieved.contextText;
       }
     }
@@ -1176,18 +1194,18 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     }
   }
 
-  // If rate-limited (429/cooldown) with budget left, wait out the shortest Retry-After burst and recover cleanly
-  if (!jurorA && diagnostics.some(d => d.endsWith(':429') || d.endsWith(':cooldown'))) {
-    const soonestAny = slots.reduce((best, s) => {
-      const w = getSoonestCooldownMs(s);
-      return (w > 0 && w < best) ? w : best;
-    }, Infinity);
-    if (Number.isFinite(soonestAny) && soonestAny > 0 && soonestAny <= 16000 && Date.now() + soonestAny + 6000 < deadlineTs) {
+  // If rate-limited (429/cooldown) with budget left, wait out the shortest Retry-After burst (up to 2 passes) and recover cleanly
+  for (let recoveryPass = 0; recoveryPass < 2 && !jurorA; recoveryPass++) {
+    if (!diagnostics.some(d => d.endsWith(':429') || d.endsWith(':cooldown') || d.endsWith(':bad_json'))) break;
+    const soonestAny = getSoonestActiveModelCooldownMs(slots, 16000);
+    if (Number.isFinite(soonestAny) && soonestAny > 0 && Date.now() + soonestAny + 5000 < deadlineTs) {
       await new Promise(r => setTimeout(r, soonestAny + 250));
       const recovered = await runFirstAvailableProvider(slots, blindSystem, prompt, diagnostics, [], deadlineTs, question, excludedTexts);
       if (recovered && recovered.normalized) {
         jurorA = recovered.normalized;
       }
+    } else {
+      break;
     }
   }
 
@@ -1974,6 +1992,12 @@ if (typeof module !== 'undefined' && module.exports) {
     CEREBRAS_MODELS,
     FRONTIER_GEMINI_MODELS,
     LITE_GEMINI_MODELS,
-    NVIDIA_MODELS
+    NVIDIA_MODELS,
+    resetProviderCooldowns: () => {
+      modelCooldowns.clear();
+      geminiQuotaExhaustedUntil = 0;
+      nvidiaQuotaExhaustedUntil = 0;
+      cerebrasQuotaExhaustedUntil = 0;
+    }
   };
 }

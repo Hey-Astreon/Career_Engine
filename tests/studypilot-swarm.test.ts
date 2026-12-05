@@ -1642,7 +1642,8 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(background.GROQ_MODELS).toEqual([
         "openai/gpt-oss-120b",
         "qwen/qwen3.8-27b",
-        "openai/gpt-oss-20b"
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-safeguard-20b"
       ]);
       expect(background.solveWithAcademicHeuristics).toBeUndefined();
 
@@ -3270,6 +3271,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
 
     it("v4.5: prevents same-family false consensus branding, honors Retry-After on 429, and runs executeDeltaAuditChallenge cleanly", async () => {
       const bg: any = await import("../studypilot/background.js");
+      bg.resetProviderCooldowns();
       const origFetch = globalThis.fetch;
 
       // 1. When Groq hits 429 and NVIDIA succeeds, replacement juror MUST pick NVIDIA (cross-family) before gemini-lite!
@@ -4060,6 +4062,83 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         );
         expect(calls).toBeGreaterThanOrEqual(2);
         expect(res.selectedKey).toBe("d");
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it("recovers from 429 burst + bad_json by cooling down bad_json and waiting out Retry-After", async () => {
+      const path = await import("node:path");
+      const bgPath = path.resolve(process.cwd(), "studypilot/background.js");
+      delete require.cache[require.resolve(bgPath)];
+      const bg = require(bgPath);
+      const originalFetch = global.fetch;
+      let groqAttempts = 0;
+      global.fetch = vi.fn(async (url: string) => {
+        if (url.includes("groq.com")) {
+          groqAttempts++;
+          if (groqAttempts <= 4) {
+            return {
+              ok: false,
+              status: 429,
+              headers: { get: (h: string) => (h.toLowerCase() === "retry-after" ? "1" : null) },
+            } as any;
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      domain_interpretation: "Java StringBuffer",
+                      option_evaluations: { a: "FALSE", b: "FALSE", c: "TRUE", d: "FALSE" },
+                      trap_audit: "none",
+                      confidence: 0.99,
+                      lecture_quote: "NONE",
+                      summary: "capacity() returns StringBuffer capacity.",
+                      alternateKey: "a",
+                      selectedKey: "c",
+                    }),
+                  },
+                },
+              ],
+            }),
+          } as any;
+        }
+        if (url.includes("generativelanguage.googleapis.com")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [{ content: { parts: [{ text: "not valid json" }] } }],
+            }),
+          } as any;
+        }
+        return { ok: false, status: 429, headers: { get: () => "1" } } as any;
+      }) as any;
+
+      try {
+        const res = await bg.executeBackgroundAiSolve(
+          {
+            id: "q_cap",
+            questionNumber: 1,
+            marks: 1,
+            questionText: "Which method gives capacity of StringBuffer?",
+            options: [
+              { key: "a", cleanText: "length()" },
+              { key: "b", cleanText: "size()" },
+              { key: "c", cleanText: "capacity()" },
+              { key: "d", cleanText: "count()" },
+            ],
+          },
+          "CSIT120",
+          { groqApiKey: "gsk_test", geminiApiKey: "gem_test", nvidiaApiKey: "nv_test" }
+        );
+        expect(res.failed).not.toBe(true);
+        expect(res.selectedKey).toBe("c");
+        expect(groqAttempts).toBeGreaterThanOrEqual(5);
       } finally {
         global.fetch = originalFetch;
       }

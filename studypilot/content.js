@@ -1221,7 +1221,7 @@
         const isMultiMarkOrHighStakes = Boolean(stakes.isHighStakes || (q.marks && q.marks >= 2));
         const hasBookOrRag = Boolean(qLectureContext || (bookStatus && bookStatus.available));
         const shouldAutoSkeptic = Boolean(stakes.isHighStakes && ((q.marks && q.marks >= 2) || !hasBookOrRag));
-        const scholarAns = await Scholar.solveQuestion(q, courseContext, {
+        const solvePayload = {
           ...config,
           lectureDigest: qLectureContext,
           excludedOptionTexts: (constraints.eliminatedTexts && constraints.eliminatedTexts[qNum]) || [],
@@ -1231,13 +1231,33 @@
           isHighStakes: isMultiMarkOrHighStakes,
           runSkepticAudit: shouldAutoSkeptic,
           marks: q.marks || 1.0
-        });
+        };
+        let scholarAns = await Scholar.solveQuestion(q, courseContext, solvePayload);
 
         let audited = Auditor.auditAnswer(q, scholarAns, {
           questionNumber: q.questionNumber,
           previousSelection: prevChoice,
           isRetry: pastAttempts.length > 0
         });
+
+        // Transient rate-limit / cooldown recovery: wait 10s and retry the question once before aborting the assessment!
+        if (audited && audited.failed && /429|cooldown|unavailable|timeout/i.test(String(audited.error || audited.reasoning || ''))) {
+          if (activeHud) {
+            activeHud.setState('solving', {
+              total: currentQuestions.length,
+              current: step + 1,
+              questionNumber: q.questionNumber,
+              statusText: `Rate-limit cooldown (10s) — resuming Q${q.questionNumber}...`
+            });
+          }
+          await new Promise(r => setTimeout(r, 10000));
+          scholarAns = await Scholar.solveQuestion(q, courseContext, solvePayload);
+          audited = Auditor.auditAnswer(q, scholarAns, {
+            questionNumber: q.questionNumber,
+            previousSelection: prevChoice,
+            isRetry: pastAttempts.length > 0
+          });
+        }
 
         // CRITICAL SAFETY LAW: Never silently guess 'a' or submit when AI Cascade failed completely!
         if (audited && audited.failed) {
