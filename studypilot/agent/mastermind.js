@@ -812,7 +812,7 @@
       }
     });
 
-    suspectRanking.sort((a, b) => b.riskScore - a.riskScore);
+    suspectRanking.sort((a, b) => (b.riskScore - a.riskScore) || (b.marks - a.marks));
 
     return {
       active: true,

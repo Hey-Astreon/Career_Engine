@@ -519,6 +519,34 @@ function runSymbolicVerificationChecks(question) {
     facts.push('Logical identity: Contrapositive of (A -> B) is strictly (!B -> !A); converse is (B -> A); inverse is (!A -> !B).');
   }
 
+  // E. Deterministic IPv4 / CIDR Subnetting Calculator (subnet mask, usable hosts, network & broadcast)
+  const ipCidrMatch = text.match(/\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s*\/\s*(\d{1,2})\b/);
+  const slashPrefixMatch = !ipCidrMatch && /\b(?:subnet|cidr|host|hosts|mask|broadcast|network|ipv4|block)\b/i.test(text)
+    ? text.match(/(?:^|[\s(])\/(\d{1,2})\b/)
+    : null;
+  const prefixLen = ipCidrMatch ? parseInt(ipCidrMatch[2], 10) : (slashPrefixMatch ? parseInt(slashPrefixMatch[1], 10) : null);
+  if (prefixLen !== null && prefixLen >= 1 && prefixLen <= 32) {
+    const hostBits = 32 - prefixLen;
+    const totalAddrs = Math.pow(2, hostBits);
+    const usableHosts = hostBits >= 2 ? totalAddrs - 2 : (hostBits === 1 ? 2 : 1);
+    const maskInt = prefixLen === 0 ? 0 : (0xffffffff << hostBits) >>> 0;
+    const toIp = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
+    const maskStr = toIp(maskInt);
+    if (ipCidrMatch) {
+      const octets = ipCidrMatch[1].split('.').map(Number);
+      if (octets.length === 4 && octets.every(o => o >= 0 && o <= 255)) {
+        const ipInt = (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
+        const netInt = (ipInt & maskInt) >>> 0;
+        const bcastInt = (netInt | (~maskInt >>> 0)) >>> 0;
+        const firstUsable = hostBits >= 2 ? toIp((netInt + 1) >>> 0) : toIp(netInt);
+        const lastUsable = hostBits >= 2 ? toIp((bcastInt - 1) >>> 0) : toIp(bcastInt);
+        facts.push(`CIDR ${ipCidrMatch[1]}/${prefixLen}: mask=${maskStr}, hostBits=${hostBits}, totalAddrs=${totalAddrs}, usableHosts=${usableHosts}, network=${toIp(netInt)}, range=${firstUsable}-${lastUsable}, broadcast=${toIp(bcastInt)}`);
+      }
+    } else if (prefixLen >= 8 && prefixLen <= 30) {
+      facts.push(`Prefix /${prefixLen}: mask=${maskStr}, hostBits=${hostBits}, totalAddrs=${totalAddrs}, usableHosts=${usableHosts}`);
+    }
+  }
+
   return facts.length > 0 ? facts.join(' | ') : '';
 }
 

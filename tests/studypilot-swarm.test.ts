@@ -4189,5 +4189,29 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         global.fetch = originalFetch;
       }
     });
+
+    it("computes deterministic IPv4/CIDR subnet facts in runSymbolicVerificationChecks and tie-breaks suspectRanking by marks", async () => {
+      const path = await import("node:path");
+      const bg = require(path.resolve(process.cwd(), "studypilot/background.js"));
+      const mm = require(path.resolve(process.cwd(), "studypilot/agent/mastermind.js"));
+
+      const facts = bg.runSymbolicVerificationChecks({
+        questionText: "For 192.168.10.65/26, what is the network address, broadcast address, and usable hosts?",
+      });
+      expect(facts).toContain("mask=255.255.255.192");
+      expect(facts).toContain("usableHosts=62");
+      expect(facts).toContain("network=192.168.10.64");
+      expect(facts).toContain("broadcast=192.168.10.127");
+
+      const plan = mm.buildForensicDeltaPlan(
+        [
+          { questionNumber: 1, marks: 1, questionText: "Q1", options: [{ key: "a", cleanText: "A" }] },
+          { questionNumber: 2, marks: 4, questionText: "Q2", options: [{ key: "a", cleanText: "A" }] },
+        ],
+        [{ score: 0, total: 5, selections: { "1": "a", "2": "a" } }],
+        {}
+      );
+      expect(plan.suspectRanking[0].qNum).toBe("2");
+    });
   });
 });
