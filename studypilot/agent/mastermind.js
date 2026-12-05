@@ -331,8 +331,14 @@
       elimSet.forEach(k => {
         if (!String(k).includes('+')) elimSingleKeys.add(String(k).toLowerCase().trim());
       });
+      const textCounts = new Map();
+      (q.options || []).forEach(o => {
+        const nt = normalizeOptionText(o.cleanText);
+        if (nt) textCounts.set(nt, (textCounts.get(nt) || 0) + 1);
+      });
       eliminatedTexts[qNum] = (q.options || [])
         .filter(o => elimSingleKeys.has(o.key.toLowerCase().trim()))
+        .filter(o => (textCounts.get(normalizeOptionText(o.cleanText)) || 0) <= 1)
         .map(o => o.cleanText)
         .filter(Boolean);
 

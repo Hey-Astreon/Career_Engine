@@ -803,12 +803,21 @@ function isResultDisproven(result, question, excludedTexts) {
   if (!result || !Array.isArray(excludedTexts) || excludedTexts.length === 0) return false;
   if (!question || question.questionType === 'text' || question.questionType === 'select') return false;
   const options = Array.isArray(question.options) ? question.options : [];
+  const textFreq = new Map();
+  options.forEach(o => {
+    const norm = String(o && o.cleanText || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (norm) textFreq.set(norm, (textFreq.get(norm) || 0) + 1);
+  });
   const chosenKeys = (question.isMultipleChoice && Array.isArray(result.selectedKeys) && result.selectedKeys.length > 0)
     ? result.selectedKeys
     : [result.selectedKey];
   return chosenKeys.some(k => {
     const opt = options.find(o => o.key.toLowerCase() === String(k || '').toLowerCase());
-    return Boolean(opt && isOptionTextExcluded(opt.cleanText, excludedTexts));
+    if (!opt) return false;
+    const norm = String(opt.cleanText || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    // Never reject by text when multiple options share the exact same text (e.g. duplicate AMIGO choices)
+    if ((textFreq.get(norm) || 0) > 1) return false;
+    return isOptionTextExcluded(opt.cleanText, excludedTexts);
   });
 }
 
@@ -957,7 +966,7 @@ function getProviderSlots(userConfig = {}) {
   ].filter(slot => Boolean(slot.apiKey));
 }
 
-async function solveViaSlot(slot, systemPrompt, userPrompt, question, diagnostics, excludedTexts, excludedModelPairs, deadlineTs, maxModels) {
+async function solveViaSlot(slot, systemPrompt, userPrompt, question, diagnostics, excludedTexts, excludedModelPairs, deadlineTs, maxModels, onRejected) {
   if (!slot) return null;
   const limit = maxModels || slot.models.length;
   let tried = 0;
@@ -987,6 +996,7 @@ async function solveViaSlot(slot, systemPrompt, userPrompt, question, diagnostic
       }
       if (normalized) {
         diagnostics.push(`${slot.provider}/${modelName}:excluded_pick_rejected`);
+        if (typeof onRejected === 'function') onRejected(normalized);
       }
     }
   }
@@ -1034,6 +1044,15 @@ async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagno
           const normalized = normalizeSolvedResult(raw.parsed, question, `${slot.provider} (${modelName})`, slot.provider, modelName);
           if (normalized && !isResultDisproven(normalized, question, excludedTexts)) {
             return { raw, normalized };
+          }
+          if (normalized) {
+            diagnostics.push(`${slot.provider}/${modelName}:excluded_pick_rejected`);
+            if (callOptions && typeof callOptions.onRejected === 'function') {
+              callOptions.onRejected(normalized);
+            }
+            if (diagnostics.filter(d => d.endsWith(':excluded_pick_rejected')).length >= 3) {
+              return null;
+            }
           }
         } else {
           return raw;
@@ -1184,11 +1203,16 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     }
   }
 
-  let jurorA = await solveViaSlot(slotA, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs);
+  let lastRejectedJuror = null;
+  let jurorA = await solveViaSlot(slotA, blindSystem, prompt, question, diagnostics, excludedTexts, null, deadlineTs, undefined, (r) => {
+    if (!lastRejectedJuror) lastRejectedJuror = r;
+  });
 
-  // If Primary Slot A failed (429/503/timeout), sweep remaining slots cleanly
-  if (!jurorA && slots.length > 1 && Date.now() + 2500 < deadlineTs) {
-    const backupHit = await runFirstAvailableProvider(slots.slice(1), blindSystem, prompt, diagnostics, [], deadlineTs, question, excludedTexts);
+  // If Primary Slot A failed (429/503/timeout/excluded), sweep remaining slots cleanly
+  if (!jurorA && slots.length > 1 && Date.now() + 2500 < deadlineTs && diagnostics.filter(d => d.endsWith(':excluded_pick_rejected')).length < 3) {
+    const backupHit = await runFirstAvailableProvider(slots.slice(1), blindSystem, prompt, diagnostics, [], deadlineTs, question, excludedTexts, {
+      onRejected: (r) => { if (!lastRejectedJuror) lastRejectedJuror = r; }
+    });
     if (backupHit && backupHit.normalized) {
       jurorA = backupHit.normalized;
     }
@@ -1215,10 +1239,21 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
       ...effectiveConfig,
       strictExclusionNotice: `All prior model attempts chose an option ALREADY CONFIRMED WRONG (${excludedTexts.join(', ')}). Evaluate ONLY the remaining valid options cleanly.`
     });
-    const constrained = await runFirstAvailableProvider(slots, blindSystem, strictPrompt, diagnostics, [], deadlineTs, question, excludedTexts);
+    const constrained = await runFirstAvailableProvider(slots, blindSystem, strictPrompt, diagnostics, [], deadlineTs, question, excludedTexts, {
+      onRejected: (r) => { if (!lastRejectedJuror) lastRejectedJuror = r; }
+    });
     if (constrained && constrained.normalized) {
       jurorA = constrained.normalized;
     }
+  }
+
+  // Ultimate Anti-Deadlock Guard: if models answered :ok but local excludedTexts rejected every answer, accept AI consensus instead of crashing
+  if (!jurorA && lastRejectedJuror && diagnostics.some(d => d.endsWith(':excluded_pick_rejected'))) {
+    jurorA = {
+      ...lastRejectedJuror,
+      councilOutcome: 'constraint-override',
+      reasoning: `${lastRejectedJuror.reasoning || ''} [Constraint-Override: local elimination conflicted with AI consensus]`.trim()
+    };
   }
 
   // All live cloud providers failed -> fail loudly! NEVER guess option 'a' or static regex trivia!

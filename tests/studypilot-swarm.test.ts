@@ -4143,5 +4143,51 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         global.fetch = originalFetch;
       }
     });
+
+    it("never deadlocks on duplicate option texts (e.g. c. Implements & d. Implements) in Mastermind or isResultDisproven", async () => {
+      const path = await import("node:path");
+      const mm = require(path.resolve(process.cwd(), "studypilot/agent/mastermind.js"));
+      const bgPath = path.resolve(process.cwd(), "studypilot/background.js");
+      delete require.cache[require.resolve(bgPath)];
+      const bg = require(bgPath);
+
+      const dupQ = {
+        id: "q_dup",
+        questionNumber: 2,
+        marks: 1,
+        questionText: "Which of these keywords is used by a class to use an interface defined previously?",
+        options: [
+          { key: "a", cleanText: "Import" },
+          { key: "b", cleanText: "Imports" },
+          { key: "c", cleanText: "Implements" },
+          { key: "d", cleanText: "Implements" },
+        ],
+      };
+
+      const constraints = mm.extractConstraints([dupQ], [{ score: 0, total: 1, selections: { "2": "c" } }], "quiz_dup");
+      expect(constraints.eliminatedTexts["2"]).toEqual([]);
+
+      const originalFetch = global.fetch;
+      global.fetch = (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ option_evaluations: { a: "F", b: "F", c: "T", d: "T" }, summary: "Implements is used.", selectedKey: "c", confidence: 0.99 }) } }],
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ option_evaluations: { a: "F", b: "F", c: "T", d: "T" }, summary: "Implements is used.", selectedKey: "c", confidence: 0.99 }) }] } }],
+        }),
+      })) as any;
+
+      try {
+        const res = await bg.executeBackgroundAiSolve(dupQ, "CSIT120", {
+          groqApiKey: "gsk_test",
+          geminiApiKey: "gem_test",
+          excludedOptionTexts: ["Implements"],
+        });
+        expect(res.failed).not.toBe(true);
+        expect(res.selectedKey).toBe("c");
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
   });
 });
