@@ -4213,5 +4213,54 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       );
       expect(plan.suspectRanking[0].qNum).toBe("2");
     });
+
+    it("never wraps backwards to Module 1 / Live Class when advancing from Module 2 quiz review or view", async () => {
+      const path = await import("node:path");
+      const scribe = require(path.resolve(process.cwd(), "studypilot/agent/scribe.js"));
+      const nav = require(path.resolve(process.cwd(), "studypilot/agent/navigator.js"));
+
+      let clickedHref = "";
+      const makeLink = (title: string, href: string) => ({
+        innerText: title,
+        textContent: title,
+        href,
+        getAttribute: (k: string) => (k === "href" ? href : null),
+        classList: { contains: () => false },
+        closest: () => null,
+        querySelector: () => null,
+        click: () => { clickedHref = href; },
+      });
+
+      const links = [
+        makeLink("Live Class-1_Introduction", "https://amigo.amityonline.com/mod/googlemeet/view.php?id=101"),
+        makeLink("○ 1.1.3 Database System Vs File System", "https://amigo.amityonline.com/mod/quiz/view.php?id=102"),
+        makeLink("✓ Quiz : 2.1.4 CODD's Rules", "https://amigo.amityonline.com/mod/quiz/view.php?id=204"),
+        makeLink("○ 2.1.5 Relational Model", "https://amigo.amityonline.com/mod/page/view.php?id=205"),
+      ];
+
+      const mockReviewDoc: any = {
+        querySelectorAll: (sel: string) => (sel.includes("#nav-drawer") ? links : []),
+        querySelector: (sel: string) => {
+          if (sel.includes("h1")) return { innerText: "Quiz : 2.1.4 CODD's Rules", textContent: "Quiz : 2.1.4 CODD's Rules" };
+          return null;
+        },
+      };
+
+      (globalThis as any).window = {
+        StudyPilotScribe: scribe,
+        location: { href: "https://amigo.amityonline.com/mod/quiz/review.php?attempt=99999" },
+      };
+
+      const plan = scribe.parseCurriculum(mockReviewDoc, "https://amigo.amityonline.com/mod/quiz/review.php?attempt=99999");
+      expect(plan.currentItem?.title).toContain("2.1.4");
+      expect(plan.nextItem?.title).toContain("2.1.5");
+
+      const nextInc = nav.findNextIncompleteActivity(mockReviewDoc);
+      expect(nextInc?.title).toContain("2.1.5");
+
+      const navRes = nav.navigateToNextActivity(mockReviewDoc);
+      expect(navRes.success).toBe(true);
+      expect(clickedHref).toContain("id=205");
+    });
   });
 });

@@ -370,10 +370,17 @@
     try {
       const uItem = new URL(itemHref, 'https://amigo.amityonline.com');
       const uCurr = new URL(currentHref, 'https://amigo.amityonline.com');
-      if (uItem.pathname !== uCurr.pathname) return false;
-
       const idItem = uItem.searchParams.get('id');
       const idCurr = uCurr.searchParams.get('id');
+      const cmidCurr = uCurr.searchParams.get('cmid');
+
+      // Match /mod/quiz/view.php?id=X with /mod/quiz/attempt.php?cmid=X or review.php?cmid=X
+      if (uItem.pathname.startsWith('/mod/quiz/') && uCurr.pathname.startsWith('/mod/quiz/')) {
+        if (idItem && (idItem === idCurr || idItem === cmidCurr)) return true;
+      }
+
+      if (uItem.pathname !== uCurr.pathname) return false;
+
       if (idItem && idCurr) {
         return idItem === idCurr;
       }
@@ -385,7 +392,6 @@
       }
 
       const cmidItem = uItem.searchParams.get('cmid');
-      const cmidCurr = uCurr.searchParams.get('cmid');
       if (cmidItem && cmidCurr) {
         return cmidItem === cmidCurr;
       }
@@ -417,8 +423,13 @@
       const rawText = (node.innerText || node.textContent || '').trim();
       if (!rawText) return;
 
-      // Strictly skip non-credit links like announcements, discussion forums, interactive slm
-      if (NON_CREDIT_REGEX.test(rawText) || NON_CREDIT_REGEX.test(href)) {
+      // Strictly skip non-credit links like announcements, discussion forums, interactive slm, or Old Recordings
+      const sectionEl = typeof node.closest === 'function' ? node.closest('.courseindex-section, .section, .card, li.section') : null;
+      const sectionHeading = sectionEl && typeof sectionEl.querySelector === 'function'
+        ? sectionEl.querySelector('.courseindex-section-title, .sectionname, .card-header, h3, h4')
+        : null;
+      const sectionTitle = sectionHeading ? (sectionHeading.innerText || sectionHeading.textContent || '') : '';
+      if (NON_CREDIT_REGEX.test(rawText) || NON_CREDIT_REGEX.test(href) || /old\s*recordings/i.test(sectionTitle)) {
         return;
       }
 
@@ -484,6 +495,31 @@
     let currentIndex = items.findIndex(it => it.isCurrent);
     if (currentIndex === -1 && currentUrl) {
       currentIndex = items.findIndex(it => isUrlActive(it.href, currentUrl));
+    }
+    if (currentIndex === -1 && typeof doc.querySelector === 'function') {
+      const headingEl = doc.querySelector('.page-header-headings h1, #region-main h2, h1');
+      const headingNorm = headingEl ? (headingEl.innerText || headingEl.textContent || '').toLowerCase().replace(/\s+/g, ' ').trim() : '';
+      if (headingNorm && headingNorm.length >= 4) {
+        currentIndex = items.findIndex(it => {
+          const t = it.title.toLowerCase().replace(/\s+/g, ' ').trim();
+          return t && (t === headingNorm || headingNorm.includes(t) || t.includes(headingNorm));
+        });
+      }
+    }
+    const courseCtxRaw = typeof doc.querySelector === 'function' ? extractCourseContext(doc) : '';
+    const courseCtxKey = (courseCtxRaw.split('>')[0] || 'default').toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 48);
+    if (currentIndex === -1 && currentUrl && /\/mod\/quiz\/(?:review|attempt|summary)\.php/i.test(currentUrl) && typeof sessionStorage !== 'undefined') {
+      try {
+        const savedIdx = parseInt(sessionStorage.getItem(`sp_curr_idx_${courseCtxKey}`) || '', 10);
+        if (Number.isFinite(savedIdx) && savedIdx >= 0 && savedIdx < items.length) {
+          currentIndex = savedIdx;
+        }
+      } catch (e) {}
+    }
+    if (currentIndex >= 0 && typeof sessionStorage !== 'undefined') {
+      try {
+        sessionStorage.setItem(`sp_curr_idx_${courseCtxKey}`, String(currentIndex));
+      } catch (e) {}
     }
 
     const currentItem = currentIndex >= 0 ? items[currentIndex] : null;

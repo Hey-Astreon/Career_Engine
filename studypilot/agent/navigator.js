@@ -45,22 +45,8 @@
       }
     }
 
-    // Strategy 2: If current page is a non-curriculum static page (e.g. Glossary, Syllabus),
-    // immediately find the next incomplete chapter in the course curriculum!
-    const nextIncomplete = findNextIncompleteActivity(doc);
-    if (nextIncomplete) {
-      if (nextIncomplete.element && typeof nextIncomplete.element.click === 'function') {
-        nextIncomplete.element.click();
-        return { success: true, target: nextIncomplete.title, url: nextIncomplete.href };
-      }
-      if (nextIncomplete.href && typeof window !== 'undefined') {
-        window.location.href = nextIncomplete.href;
-        return { success: true, target: nextIncomplete.title, url: nextIncomplete.href };
-      }
-    }
-
-    // Strategy 3: Standard Moodle bottom navigation link (activity-navigation)
-    // ONLY follow if it points to an academic curriculum topic (not static non-credit links!)
+    // Strategy 2: Standard Moodle bottom navigation link (activity-navigation)
+    // Check Moodle's own forward "Next Activity" link BEFORE scanning from index 0!
     const nextActivityLink = doc.querySelector(
       '#next-activity-link a, .activity-navigation .next a, .nav-item-next a, .activity-navigation a[title*="Next" i]'
     );
@@ -77,6 +63,20 @@
           window.location.href = linkHref;
           return { success: true, target: linkText || 'Next Activity', url: linkHref };
         }
+      }
+    }
+
+    // Strategy 3: If current page is a non-curriculum static page (e.g. Glossary, Syllabus),
+    // find the next incomplete chapter forward in the course curriculum!
+    const nextIncomplete = findNextIncompleteActivity(doc);
+    if (nextIncomplete) {
+      if (nextIncomplete.element && typeof nextIncomplete.element.click === 'function') {
+        nextIncomplete.element.click();
+        return { success: true, target: nextIncomplete.title, url: nextIncomplete.href };
+      }
+      if (nextIncomplete.href && typeof window !== 'undefined') {
+        window.location.href = nextIncomplete.href;
+        return { success: true, target: nextIncomplete.title, url: nextIncomplete.href };
       }
     }
 
@@ -110,9 +110,9 @@
       (!currentUrl || !it.href || it.href !== currentUrl)
     );
     const afterCurrent = currentIdx >= 0 ? plan.items.slice(currentIdx + 1) : [];
-    const beforeCurrent = currentIdx >= 0 ? plan.items.slice(0, currentIdx) : plan.items;
-    const ordered = [...afterCurrent, ...beforeCurrent];
-    return ordered.find(it => !it.isCompleted && isNotCurrent(it)) || null;
+    // Never wrap backwards to earlier modules (Module 1 / Introduction / Live Class) when currentIdx is known!
+    const searchPool = currentIdx >= 0 ? afterCurrent : plan.items;
+    return searchPool.find(it => !it.isCompleted && isNotCurrent(it)) || null;
   }
 
   function findNextIncompleteQuiz(doc = document) {
