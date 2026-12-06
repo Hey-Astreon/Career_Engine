@@ -852,7 +852,7 @@ function isResultDisproven(result, question, excludedTexts) {
 }
 
 // 6. Resilient Raw Model Network Caller
-async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt, apiKey, timeoutMs = 10000, diagnostics = [] }) {
+async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt, images = [], apiKey, timeoutMs = 10000, diagnostics = [] }) {
   if (!apiKey) return null;
   if (isModelOnCooldown(provider, modelName)) {
     diagnostics.push(`${provider}/${modelName}:cooldown`);
@@ -867,8 +867,16 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
     if (provider === 'gemini' || provider === 'gemini-lite') {
       url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
       const combinedPrompt = systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt;
+      const parts = [{ text: combinedPrompt }];
+      if (Array.isArray(images) && images.length > 0) {
+        images.slice(0, 2).forEach(im => {
+          if (im && im.data && im.mimeType) {
+            parts.push({ inlineData: { mimeType: im.mimeType, data: im.data } });
+          }
+        });
+      }
       bodyObj = {
-        contents: [{ parts: [{ text: combinedPrompt }] }],
+        contents: [{ parts }],
         generationConfig: { responseMimeType: 'application/json', temperature: 0.0, maxOutputTokens: 2048 }
       };
     } else if (provider === 'cerebras') {
@@ -999,6 +1007,7 @@ function getProviderSlots(userConfig = {}) {
 async function solveViaSlot(slot, systemPrompt, userPrompt, question, diagnostics, excludedTexts, excludedModelPairs, deadlineTs, maxModels, onRejected) {
   if (!slot) return null;
   const limit = maxModels || slot.models.length;
+  const questionImages = (question && Array.isArray(question.images)) ? question.images : [];
   let tried = 0;
   for (const modelName of slot.models) {
     if (tried >= limit) break;
@@ -1015,6 +1024,7 @@ async function solveViaSlot(slot, systemPrompt, userPrompt, question, diagnostic
       modelName,
       systemPrompt,
       userPrompt,
+      images: questionImages,
       apiKey: slot.apiKey,
       timeoutMs: Math.min(slot.timeoutMs, remainingMs),
       diagnostics
@@ -1065,6 +1075,7 @@ async function runFirstAvailableProvider(slots, systemPrompt, userPrompt, diagno
         modelName,
         systemPrompt,
         userPrompt,
+        images: (question && Array.isArray(question.images)) ? question.images : [],
         apiKey: slot.apiKey,
         timeoutMs: Math.min(slot.timeoutMs, remainingMs),
         diagnostics
@@ -1216,9 +1227,16 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
 
   const diagnostics = [];
   const slots = getProviderSlots(effectiveConfig);
+  const hasImages = Array.isArray(question.images) && question.images.length > 0;
+  if (hasImages) {
+    const visionRank = (p) => (p === 'gemini' ? 0 : (p === 'gemini-lite' ? 1 : 2));
+    slots.sort((a, b) => visionRank(a.provider) - visionRank(b.provider));
+  }
   const symbolicFacts = runSymbolicVerificationChecks(question);
   const prompt = buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, effectiveConfig);
-  const blindSystem = 'You are an elite university subject-matter expert solving an academic exam from first principles and provided textbook excerpts. Output strictly valid JSON matching the requested schema, completing step-by-step option analysis BEFORE committing to the final answer field at the end.';
+  const blindSystem = hasImages
+    ? 'You are an elite university subject-matter expert solving an academic exam with attached diagram/chart images. Inspect the attached image(s) carefully (axes, values, labels, quartiles, nodes, edges) alongside provided textbook excerpts. Output strictly valid JSON matching the requested schema, completing step-by-step option analysis BEFORE committing to the final answer field at the end.'
+    : 'You are an elite university subject-matter expert solving an academic exam from first principles and provided textbook excerpts. Output strictly valid JSON matching the requested schema, completing step-by-step option analysis BEFORE committing to the final answer field at the end.';
 
   // Stage 1: Textbook-First 1-Call Primary Solve
   const slotA = slots[0] || null;

@@ -88,6 +88,41 @@
     };
   }
 
+  async function extractQuestionImagesBase64(q) {
+    const urls = (q && Array.isArray(q.imageUrls)) ? q.imageUrls.slice(0, 2) : [];
+    if (urls.length === 0 || typeof fetch !== 'function' || typeof FileReader === 'undefined') return [];
+    const out = [];
+    for (const url of urls) {
+      try {
+        if (url.startsWith('data:image/')) {
+          const m = url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+          if (m && m[2] && m[2].length < 1800000) {
+            out.push({ mimeType: m[1], data: m[2] });
+          }
+          continue;
+        }
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const t = ctrl ? setTimeout(() => ctrl.abort(), 3000) : null;
+        const res = await fetch(url, { credentials: 'include', signal: ctrl ? ctrl.signal : undefined });
+        if (t) clearTimeout(t);
+        if (!res || !res.ok) continue;
+        const blob = await res.blob();
+        if (!blob || !blob.size || blob.size > 1500000) continue;
+        const dataUrl = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(blob);
+        });
+        const m = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (m && m[2]) {
+          out.push({ mimeType: m[1], data: m[2] });
+        }
+      } catch (e) {}
+    }
+    return out;
+  }
+
   async function queryTextbookStatus(courseCtx) {
     if (!courseCtx || typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') {
       return { available: false, match: null };
@@ -1221,6 +1256,8 @@
         const isMultiMarkOrHighStakes = Boolean(stakes.isHighStakes || (q.marks && q.marks >= 2));
         const hasBookOrRag = Boolean(qLectureContext || (bookStatus && bookStatus.available));
         const shouldAutoSkeptic = Boolean(stakes.isHighStakes && ((q.marks && q.marks >= 2) || !hasBookOrRag));
+        const qImages = await extractQuestionImagesBase64(q);
+        const qForSolve = qImages.length > 0 ? { ...q, images: qImages } : q;
         const solvePayload = {
           ...config,
           lectureDigest: qLectureContext,
@@ -1232,7 +1269,7 @@
           runSkepticAudit: shouldAutoSkeptic,
           marks: q.marks || 1.0
         };
-        let scholarAns = await Scholar.solveQuestion(q, courseContext, solvePayload);
+        let scholarAns = await Scholar.solveQuestion(qForSolve, courseContext, solvePayload);
 
         let audited = Auditor.auditAnswer(q, scholarAns, {
           questionNumber: q.questionNumber,
@@ -1251,7 +1288,7 @@
             });
           }
           await new Promise(r => setTimeout(r, 10000));
-          scholarAns = await Scholar.solveQuestion(q, courseContext, solvePayload);
+          scholarAns = await Scholar.solveQuestion(qForSolve, courseContext, solvePayload);
           audited = Auditor.auditAnswer(q, scholarAns, {
             questionNumber: q.questionNumber,
             previousSelection: prevChoice,

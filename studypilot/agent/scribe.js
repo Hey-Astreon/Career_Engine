@@ -174,6 +174,30 @@
         questionText = extractStructuredQText(qtextEl);
       }
 
+      // Extract meaningful diagram/chart image URLs (ignore small Moodle UI icons/spacers)
+      const imageUrls = [];
+      const seenImgs = new Set();
+      const imgRoot = pureQText || qtextEl || node;
+      if (imgRoot && typeof imgRoot.querySelectorAll === 'function') {
+        const qImgs = Array.from(imgRoot.querySelectorAll('img'));
+        const ansNode = node.querySelector('.answer');
+        const allImgs = ansNode && typeof ansNode.querySelectorAll === 'function'
+          ? [...qImgs, ...Array.from(ansNode.querySelectorAll('img'))]
+          : qImgs;
+        allImgs.forEach(img => {
+          const src = (img.src || (typeof img.getAttribute === 'function' && img.getAttribute('src')) || '').trim();
+          if (!src || src.startsWith('data:image/svg+xml')) return;
+          if (/\/pix\/|theme\/image\.php|spacer\.gif|emoji/i.test(src)) return;
+          const w = Number(img.naturalWidth || img.width || (typeof img.getAttribute === 'function' && img.getAttribute('width')) || 0);
+          const h = Number(img.naturalHeight || img.height || (typeof img.getAttribute === 'function' && img.getAttribute('height')) || 0);
+          if (w > 0 && w < 36 && h > 0 && h < 36) return;
+          if (!seenImgs.has(src)) {
+            seenImgs.add(src);
+            imageUrls.push(src);
+          }
+        });
+      }
+
       if (!questionText) return;
 
       // 3. Extract Options (Filter out Moodle's hidden clear-choice radio value="-1" and disabled inputs!)
@@ -343,6 +367,7 @@
         id,
         questionNumber: parseInt(questionNumber, 10) || index + 1,
         questionText,
+        imageUrls: imageUrls.slice(0, 2),
         questionSig,
         questionType,
         options,

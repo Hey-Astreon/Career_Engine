@@ -4261,5 +4261,74 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(navRes.success).toBe(true);
       expect(clickedHref).toContain("id=205");
     });
+
+    it("captures diagram imageUrls in Scribe and routes Gemini Vision inlineData first when question.images is present", async () => {
+      const path = await import("node:path");
+      const scribe = require(path.resolve(process.cwd(), "studypilot/agent/scribe.js"));
+      const bgPath = path.resolve(process.cwd(), "studypilot/background.js");
+      delete require.cache[require.resolve(bgPath)];
+      const bg = require(bgPath);
+
+      const { doc } = createMockAmigoMoodleDOM();
+      const qNode: any = (doc.querySelectorAll('.que') as any[])[0];
+      const origQs = qNode.querySelector.bind(qNode);
+      const qtextWithImgs = {
+        ...origQs('.qtext'),
+        querySelectorAll: (sel: string) =>
+          sel === 'img'
+            ? [
+                { src: "https://amigo.amityonline.com/pix/i/flagged.png", naturalWidth: 16, naturalHeight: 16 },
+                { src: "https://amigo.amityonline.com/pluginfile.php/123/boxplot.png", naturalWidth: 420, naturalHeight: 220 },
+              ]
+            : [],
+      };
+      qNode.querySelector = (sel: string) => (sel === '.qtext' ? qtextWithImgs : origQs(sel));
+
+      const parsed = scribe.parseMoodleQuestions(doc);
+      expect(parsed.questions[0].imageUrls).toEqual(["https://amigo.amityonline.com/pluginfile.php/123/boxplot.png"]);
+
+      let firstCallUrl = "";
+      let capturedParts: any[] = [];
+      const originalFetch = global.fetch;
+      global.fetch = (async (url: string, init: any) => {
+        if (!firstCallUrl) firstCallUrl = String(url);
+        if (String(url).includes("generativelanguage.googleapis.com")) {
+          const body = JSON.parse(init.body);
+          capturedParts = body.contents[0].parts;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [{ content: { parts: [{ text: JSON.stringify({ option_evaluations: { a: "T", b: "F" }, summary: "Median line is at 25.", selectedKey: "a", confidence: 0.98 }) }] } }],
+            }),
+          } as any;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ choices: [{ message: { content: JSON.stringify({ selectedKey: "a", summary: "ok", confidence: 0.96 }) } }] }),
+        } as any;
+      }) as any;
+
+      try {
+        const res = await bg.executeBackgroundAiSolve(
+          {
+            id: "q_box",
+            questionNumber: 1,
+            marks: 1,
+            questionText: "Find the median from the box plot",
+            options: [{ key: "a", cleanText: "25" }, { key: "b", cleanText: "40" }],
+            images: [{ mimeType: "image/png", data: "iVBORw0KGgo=" }],
+          },
+          "CSIT139",
+          { groqApiKey: "gsk_test", geminiApiKey: "gem_test" }
+        );
+        expect(firstCallUrl).toContain("generativelanguage.googleapis.com");
+        expect(capturedParts.some((p: any) => p.inlineData && p.inlineData.data === "iVBORw0KGgo=")).toBe(true);
+        expect(res.selectedKey).toBe("a");
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
   });
 });
