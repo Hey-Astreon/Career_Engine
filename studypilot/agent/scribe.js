@@ -198,6 +198,9 @@
         });
       }
 
+      if (!questionText && imageUrls.length > 0) {
+        questionText = '[Image-based question — read the attached diagram/chart carefully]';
+      }
       if (!questionText) return;
 
       // 3. Extract Options (Filter out Moodle's hidden clear-choice radio value="-1" and disabled inputs!)

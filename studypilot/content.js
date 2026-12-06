@@ -1142,7 +1142,13 @@
         ragLengths[qNum] = digest ? digest.length : 0;
       });
 
-      const constraints = (Mastermind && typeof Mastermind.extractConstraints === 'function' && !stakes.isHighStakes)
+      // Also preserve imageUrls so Vision-solved questions don't get overwritten by pre-Vision blind Mastermind history
+      const hasLegacyBlindImageHistory = currentQuestions.some((q, idx) => {
+        if (!q || !Array.isArray(q.imageUrls) || q.imageUrls.length === 0) return false;
+        const qNum = String(q.questionNumber || idx + 1);
+        return pastAttempts.length > 0 && !pastAttempts.some(pa => pa && pa.selectionMeta && pa.selectionMeta[qNum] && pa.selectionMeta[qNum].usedVision);
+      });
+      const constraints = (Mastermind && typeof Mastermind.extractConstraints === 'function' && !stakes.isHighStakes && !hasLegacyBlindImageHistory)
         ? Mastermind.extractConstraints(currentQuestions, pastAttempts, currentQuizId)
         : { hasVaultOrPerfect: false, confirmedKeys: {}, eliminatedTexts: {} };
 
@@ -1276,6 +1282,9 @@
           previousSelection: prevChoice,
           isRetry: pastAttempts.length > 0
         });
+        if (audited && qImages.length > 0) {
+          audited.usedVision = true;
+        }
 
         // Transient rate-limit / cooldown recovery: wait 10s and retry the question once before aborting the assessment!
         if (audited && audited.failed && /429|cooldown|unavailable|timeout/i.test(String(audited.error || audited.reasoning || ''))) {
@@ -1388,8 +1397,9 @@
       }
 
       // Phase 2: Autonomous Mastermind CSP Permutation Engine (Practice Quizzes)
+      // Skip Mastermind overwrite when a question has diagram images whose prior attempts were pre-Vision blind guesses
       let finalAudits = candidateAudits;
-      if (Mastermind && typeof Mastermind.deduceNextVector === 'function' && !stakes.isHighStakes) {
+      if (Mastermind && typeof Mastermind.deduceNextVector === 'function' && !stakes.isHighStakes && !hasLegacyBlindImageHistory) {
         const mastermindPlan = Mastermind.deduceNextVector(currentQuestions, candidateAudits, pastAttempts, currentQuizId);
         if (mastermindPlan && mastermindPlan.applied) {
           finalAudits = mastermindPlan.resolvedAudits;
@@ -1495,6 +1505,7 @@
             proofGrade: aud.proofGrade || undefined,
             skepticStatus: aud.skepticStatus || undefined,
             lectureQuoteVerified: Boolean(aud.lectureQuoteVerified),
+            usedVision: Boolean(aud.usedVision),
             ragChars: Number(ragLengths[String(q.questionNumber || fallbackIdx + 1)] || 0),
             reasoning: aud.reasoning ? String(aud.reasoning).slice(0, 320) : undefined,
             alternateKey: aud.alternateKey || undefined
