@@ -4330,5 +4330,54 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
         global.fetch = originalFetch;
       }
     });
+
+    it("excludes Information/Case-Study .que.description blocks from solvable questions and injects caseStudyContext", async () => {
+      const path = await import("node:path");
+      const scribe = require(path.resolve(process.cwd(), "studypilot/agent/scribe.js"));
+      const bg = require(path.resolve(process.cwd(), "studypilot/background.js"));
+
+      const { doc } = createMockAmigoMoodleDOM();
+      const origNodes = doc.querySelectorAll('.que') as any[];
+      const infoNode: any = {
+        id: "q_info",
+        className: "que description",
+        classList: { contains: (c: string) => c === "description" },
+        querySelector: (s: string) => {
+          if (s.includes(".no") || s.includes(".qno")) return { textContent: "Information", innerText: "Information" };
+          if (s.includes(".qtext")) {
+            return {
+              innerText: "Case Study: EcoTech Solutions uses video conferencing to cut travel emissions.",
+              textContent: "Case Study: EcoTech Solutions uses video conferencing to cut travel emissions.",
+              cloneNode: () => ({
+                querySelectorAll: () => [],
+                innerText: "Case Study: EcoTech Solutions uses video conferencing to cut travel emissions.",
+                textContent: "Case Study: EcoTech Solutions uses video conferencing to cut travel emissions.",
+              }),
+              querySelectorAll: () => [],
+            };
+          }
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const origDocQsa = doc.querySelectorAll.bind(doc);
+      doc.querySelectorAll = (sel: string) => (sel.includes(".que") ? [infoNode, ...origNodes] : origDocQsa(sel));
+
+      const parsed = scribe.parseMoodleQuestions(doc);
+      expect(parsed.questionsCount).toBe(2);
+      expect(parsed.questions[0].caseStudyContext).toContain("EcoTech Solutions");
+
+      const prompt = bg.buildSubjectPrompt(parsed.questions[0], "CSE433", "", "(a) A\n(b) B", {});
+      expect(prompt).toContain("CASE STUDY / INFORMATION PASSAGE");
+      expect(prompt).toContain("EcoTech Solutions");
+
+      const zeroOptRes = await bg.executeBackgroundAiSolve(
+        { id: "empty_q", questionNumber: 1, questionText: "Case study only", options: [] },
+        "CSE433",
+        {}
+      );
+      expect(zeroOptRes.failed).toBe(true);
+      expect(zeroOptRes.reasoning).toContain("0 answer options");
+    });
   });
 });

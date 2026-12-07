@@ -584,6 +584,9 @@ function buildSubjectPrompt(question, courseContext, marksHeader, optionsStr, us
   const lectureBlock = userConfig && userConfig.lectureDigest
     ? `\n=== RETRIEVED COURSE LECTURE / SLM REFERENCE EXCERPT (GROUND TRUTH WHEN RELEVANT) ===\n${userConfig.lectureDigest}\n`
     : '';
+  const caseStudyBlock = question && question.caseStudyContext
+    ? `\n=== CASE STUDY / INFORMATION PASSAGE ===\n${question.caseStudyContext}\n`
+    : '';
   const excludedBlock = userConfig && Array.isArray(userConfig.excludedOptionTexts) && userConfig.excludedOptionTexts.length > 0
     ? `\n=== EMPIRICALLY DISPROVEN OPTIONS (CONFIRMED WRONG BY LMS GRADING — STRICTLY FORBIDDEN) ===\n${userConfig.excludedOptionTexts.map(t => `- "${t}"`).join('\n')}\nYou MUST eliminate all forbidden choices above and solve strictly from remaining valid options.\n`
     : '';
@@ -673,7 +676,7 @@ ${optEvalEntries}
   }
 
   return `Academic Course & Module Context: ${cleanCourse}
-${marksHeader}${mathBlock}${lectureBlock}${excludedBlock}${strictBlock}
+${marksHeader}${mathBlock}${caseStudyBlock}${lectureBlock}${excludedBlock}${strictBlock}
 Question: ${question.questionText}
 Options:
 ${optionsStr}
@@ -1206,6 +1209,9 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
 
   if (!question) {
     return { failed: true, selectedKey: null, confidence: 0, reasoning: 'Missing question payload.', engine: 'AI Cascade Unavailable' };
+  }
+  if (question.questionType !== 'text' && question.questionType !== 'select' && options.length === 0) {
+    return { failed: true, selectedKey: null, confidence: 0, reasoning: 'Question has 0 answer options (non-question Information block).', engine: 'AI Cascade Unavailable' };
   }
 
   // Textbook-First Retrieval: auto-query bundled Semester-III PDF textbook when available

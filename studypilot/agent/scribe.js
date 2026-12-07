@@ -98,12 +98,19 @@
   function parseMoodleQuestions(doc = document) {
     const questionNodes = doc.querySelectorAll('.que.multichoice, .que.truefalse, .que.shortanswer, .que, div[id^="question-"]');
     const questions = [];
+    let sharedCaseStudyPassage = '';
 
     questionNodes.forEach((node, index) => {
       // 1. Question ID or Index & Marks / Weight
       const id = node.id || `question-${index + 1}`;
       const qnoEl = node.querySelector('.info .no, .qno, h3.no');
-      const questionNumber = qnoEl ? qnoEl.textContent.replace(/[^0-9]/g, '') : String(index + 1);
+      const rawQnoText = qnoEl ? (qnoEl.textContent || '') : '';
+      const isDescriptionBlock = Boolean(
+        (node.classList && node.classList.contains('description')) ||
+        /\bdescription\b/i.test(node.className || '') ||
+        /\binformation\b/i.test(rawQnoText)
+      );
+      const questionNumber = rawQnoText.replace(/[^0-9]/g, '') || String(index + 1);
 
       // Extract question marks / weight (e.g. "Marked out of 4.00" or "Marked out of 2.00")
       let marks = 1.0;
@@ -202,6 +209,15 @@
         questionText = '[Image-based question — read the attached diagram/chart carefully]';
       }
       if (!questionText) return;
+
+      if (isDescriptionBlock) {
+        if (questionText.length >= 20) {
+          sharedCaseStudyPassage = sharedCaseStudyPassage
+            ? `${sharedCaseStudyPassage}\n\n${questionText}`.slice(0, 2200)
+            : questionText.slice(0, 2200);
+        }
+        return;
+      }
 
       // 3. Extract Options (Filter out Moodle's hidden clear-choice radio value="-1" and disabled inputs!)
       const options = [];
@@ -361,6 +377,16 @@
         }
       }
 
+      // Guard against non-question Information/Case-Study blocks that have 0 answer inputs
+      if (options.length === 0 && !textInputElement && selectControls.length === 0) {
+        if (questionText.length >= 20) {
+          sharedCaseStudyPassage = sharedCaseStudyPassage
+            ? `${sharedCaseStudyPassage}\n\n${questionText}`.slice(0, 2200)
+            : questionText.slice(0, 2200);
+        }
+        return;
+      }
+
       // 4. Trap Detection
       const hasNegativeConstraint = NEGATIVE_REGEX.test(questionText);
       const hasDualOptionTrap = options.some(opt => DUAL_OPTION_REGEX.test(opt.cleanText));
@@ -368,8 +394,9 @@
 
       questions.push({
         id,
-        questionNumber: parseInt(questionNumber, 10) || index + 1,
+        questionNumber: parseInt(questionNumber, 10) || questions.length + 1,
         questionText,
+        caseStudyContext: sharedCaseStudyPassage || '',
         imageUrls: imageUrls.slice(0, 2),
         questionSig,
         questionType,
