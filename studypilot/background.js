@@ -82,7 +82,7 @@ const modelCooldowns = new Map(); // "provider:model" -> unblock timestamp (ms)
 
 const GROQ_MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
 const CEREBRAS_MODELS = ['llama-3.3-70b', 'gpt-oss-120b'];
-const FRONTIER_GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
+const FRONTIER_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
 const LITE_GEMINI_MODELS = ['gemini-3.1-flash-lite-preview', 'gemini-flash-lite-latest'];
 const NVIDIA_MODELS = ['stepfun-ai/step-5-preview', 'nvidia/nemotron-3.5-lightning-30b-a3b'];
 
@@ -1241,11 +1241,11 @@ async function resolveEffectiveDigest(courseContext, question, existingDigest = 
     const retriever = getStudyPilotRetriever();
     if (book && Array.isArray(book.chunks) && retriever) {
       textbookMeta = { code: book.code, title: book.title, pageCount: book.pageCount };
-      const retrieved = retriever.retrieveTextbookContext(book.chunks, question, 1800);
+      const retrieved = retriever.retrieveTextbookContext(book.chunks, question, 2800);
       if (retrieved && retrieved.contextText) {
         topBookPages = retrieved.topPages || [];
         effectiveDigest = effectiveDigest
-          ? `${effectiveDigest}\n\n${retrieved.contextText}`.slice(0, 2400)
+          ? `${effectiveDigest}\n\n${retrieved.contextText}`.slice(0, 3600)
           : retrieved.contextText;
       }
     }
@@ -1414,7 +1414,7 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     jurorA.selectedKey !== allOfAboveOpt.key.toLowerCase() &&
     /\b(?:all\s+(?:listed\s+)?options|all\s+of\s+the\s+above|all\s+(?:three|four)\s+(?:options|statements)|every\s+option)\b/i.test(summaryBlob)
   );
-  const needsCrossCheck = !primaryQuoteCheck.verified || primaryConf < 0.90 || isWeighted || hasNegativeTrap || hasCompositeOption || hasSummaryContradiction || Boolean(effectiveConfig && effectiveConfig.forceJury);
+  const needsCrossCheck = !primaryQuoteCheck.verified || primaryConf < 0.90 || isWeighted || hasNegativeTrap || hasCompositeOption || hasSummaryContradiction || Boolean(effectiveConfig && (effectiveConfig.forceJury || effectiveConfig.isHighStakes));
 
   if (!needsCrossCheck) {
     jurorA.councilOutcome = 'textbook-proven';
@@ -1887,7 +1887,9 @@ ${schemaStr}`;
     }
     const probeProvider = (hit && (hit.provider || (hit.raw && hit.raw.provider))) || 'ai';
     const probeModel = (hit && (hit.modelName || (hit.raw && hit.raw.modelName))) || '';
-    const isContra = parsed.contradicted === true && (typeof parsed.confidence !== 'number' || parsed.confidence >= 0.85);
+    const proofTxt = String(parsed.contradiction_proof || '').trim();
+    const hasConcreteProof = proofTxt.length >= 20 && !/^none\b/i.test(proofTxt);
+    const isContra = parsed.contradicted === true && hasConcreteProof && (typeof parsed.confidence !== 'number' || parsed.confidence >= 0.94);
     if (!isContra) {
       return {
         action: 'keep_prior',

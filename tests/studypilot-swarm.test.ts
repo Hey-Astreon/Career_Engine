@@ -4417,5 +4417,94 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(plan.immuneLocks["2"]).toBeDefined();
       expect(plan.immuneLocks["2"].selectedKey).toBe("a");
     });
+
+    it("forces Cross-Family 2nd opinion on High-Stakes exams even for 1-mark quoted Qs and blocks weak <0.94 contrarian flips", async () => {
+      const path = await import("node:path");
+      const bgPath = path.resolve(process.cwd(), "studypilot/background.js");
+      delete require.cache[require.resolve(bgPath)];
+      const bg = require(bgPath);
+      const originalFetch = global.fetch;
+
+      const digest = "[Textbook p.12]\nAWT Frame is a top-level window with a title and a border.";
+      let calls = 0;
+      global.fetch = (async (url: string) => {
+        calls++;
+        const payload = {
+          option_evaluations: { a: "T", b: "F", c: "F", d: "F" },
+          lecture_quote: "AWT Frame is a top-level window with a title and a border.",
+          summary: "Frame is a top-level window.",
+          confidence: 0.96,
+          selectedKey: "a",
+        };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { content: JSON.stringify(payload) } }],
+            candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
+          }),
+        } as any;
+      }) as any;
+
+      try {
+        const res = await bg.executeBackgroundAiSolve(
+          {
+            id: "q_hs",
+            questionNumber: 1,
+            marks: 1,
+            questionText: "Which AWT component is a top-level window with a title and border?",
+            options: [
+              { key: "a", cleanText: "Frame" },
+              { key: "b", cleanText: "Panel" },
+              { key: "c", cleanText: "Canvas" },
+              { key: "d", cleanText: "Label" },
+            ],
+          },
+          "CSIT120",
+          { groqApiKey: "gsk_test", geminiApiKey: "gem_test", lectureDigest: digest, isHighStakes: true }
+        );
+        expect(calls).toBeGreaterThanOrEqual(2);
+        expect(res.juryQuality).toBe("cross-family");
+
+        // Weak contrarian flip (0.87 confidence) MUST be rejected
+        global.fetch = (async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  lecture_grounding: "minor doubt",
+                  trap_check: "none",
+                  contradiction_proof: "Maybe Panel could also be argued weakly here.",
+                  contradicted: true,
+                  confidence: 0.87,
+                  alternateKey: "b",
+                }),
+              },
+            }],
+          }),
+        })) as any;
+
+        const weakProbe = await bg.executeDeltaAuditChallenge({
+          mode: "contrarian-probe",
+          question: {
+            id: "q_hs",
+            questionNumber: 1,
+            marks: 1,
+            questionText: "Which AWT component is a top-level window?",
+            options: [{ key: "a", cleanText: "Frame" }, { key: "b", cleanText: "Panel" }],
+          },
+          courseContext: "CSIT120",
+          priorPick: { key: "a", text: "Frame" },
+          missingGap: 2,
+          config: { groqApiKey: "gsk_test" },
+        });
+        expect(weakProbe.contradicted).toBe(false);
+        expect(weakProbe.action).toBe("keep_prior");
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
   });
 });
