@@ -549,6 +549,58 @@ function runSymbolicVerificationChecks(question) {
     }
   }
 
+  // F. Deterministic Computational Statistics Calculator (mean, median, mode, quartiles, IQR, variance, SD)
+  const hasStatsIntent = /\b(?:mean|average|median|mode|variance|standard\s*deviation|std\s*dev|quartile|iqr|interquartile|range|coefficient\s+of\s+variation|skewness|observations?|data\s*set)\b/i.test(text);
+  if (hasStatsIntent) {
+    // Strip IPv4 addresses and ISO dates so we never misparse them as datasets
+    const sanitizedForStats = text
+      .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?:\s*\/\s*\d{1,2})?\b/g, ' ')
+      .replace(/\b\d{4}-\d{1,2}-\d{1,2}\b/g, ' ');
+    const listMatch = sanitizedForStats.match(/(-?\d+(?:\.\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?){2,29})/);
+    const nums = listMatch
+      ? listMatch[1].split(',').map(s => Number(s.trim())).filter(Number.isFinite)
+      : [];
+    if (nums.length >= 3 && nums.length <= 30) {
+      const n = nums.length;
+      const sorted = [...nums].sort((a, b) => a - b);
+      const sum = nums.reduce((a, b) => a + b, 0);
+      const mean = sum / n;
+      const medianOf = (arr) => {
+        const m = arr.length;
+        if (m === 0) return 0;
+        const mid = Math.floor(m / 2);
+        return m % 2 === 1 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
+      };
+      const median = medianOf(sorted);
+      const half = Math.floor(n / 2);
+      const q1 = medianOf(sorted.slice(0, half));
+      const q3 = medianOf(sorted.slice(n % 2 === 0 ? half : half + 1));
+      const iqr = q3 - q1;
+      const range = sorted[n - 1] - sorted[0];
+
+      const freq = new Map();
+      let maxFreq = 0;
+      nums.forEach(v => {
+        const c = (freq.get(v) || 0) + 1;
+        freq.set(v, c);
+        if (c > maxFreq) maxFreq = c;
+      });
+      const modes = maxFreq > 1 ? Array.from(freq.entries()).filter(([, c]) => c === maxFreq).map(([v]) => v) : [];
+      const modeStr = modes.length > 0 ? modes.join(',') : 'none';
+
+      const sqDiff = nums.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0);
+      const popVar = sqDiff / n;
+      const popSD = Math.sqrt(popVar);
+      const sampleVar = n > 1 ? sqDiff / (n - 1) : 0;
+      const sampleSD = Math.sqrt(sampleVar);
+      const fmt = (v) => (Number.isInteger(v) ? String(v) : String(Number(v.toFixed(4))));
+
+      facts.push(
+        `Stats(n=${n}): sum=${fmt(sum)}, mean=${fmt(mean)}, median=${fmt(median)}, mode=${modeStr}, min=${fmt(sorted[0])}, max=${fmt(sorted[n - 1])}, range=${fmt(range)}, Q1=${fmt(q1)}, Q3=${fmt(q3)}, IQR=${fmt(iqr)}, popVar=${fmt(popVar)}, popSD=${fmt(popSD)}, sampleVar=${fmt(sampleVar)}, sampleSD=${fmt(sampleSD)}`
+      );
+    }
+  }
+
   return facts.length > 0 ? facts.join(' | ') : '';
 }
 

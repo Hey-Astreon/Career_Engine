@@ -717,10 +717,12 @@
 
     const triedVectorsSet = new Set();
     let bestAnchor = null;
+    const parsedAttempts = [];
     pastAttempts.forEach((pa) => {
       const selMap = normalizeSelections(pa, questions);
       triedVectorsSet.add(questions.map((q, i) => selMap[String(q.questionNumber || i + 1)] || '').join(','));
       if (typeof pa.score === 'number' && typeof pa.total === 'number' && pa.total > 0) {
+        parsedAttempts.push({ raw: pa, selMap, score: pa.score, total: pa.total });
         if (!bestAnchor || pa.score >= bestAnchor.score) {
           bestAnchor = { raw: pa, selMap, score: pa.score, total: pa.total };
         }
@@ -730,6 +732,27 @@
     if (!bestAnchor) {
       return emptyPlan;
     }
+
+    // Cross-Attempt Regression Diff: if another attempt scored LOWER than bestAnchor,
+    // any single-question diff is mathematically proven right in bestAnchor & wrong in the lower attempt;
+    // multi-question diffs boost suspect riskScore for those flipped questions.
+    const regressionProvenImmune = new Set();
+    const regressionSuspectQs = new Set();
+    parsedAttempts.forEach((att) => {
+      if (bestAnchor.score - att.score <= 0.01) return;
+      const changedQs = [];
+      questions.forEach((q, idx) => {
+        const qNum = String(q.questionNumber || idx + 1);
+        if (att.selMap[qNum] && bestAnchor.selMap[qNum] && att.selMap[qNum] !== bestAnchor.selMap[qNum]) {
+          changedQs.push(qNum);
+        }
+      });
+      if (changedQs.length === 1) {
+        regressionProvenImmune.add(changedQs[0]);
+      } else if (changedQs.length > 1) {
+        changedQs.forEach(qn => regressionSuspectQs.add(qn));
+      }
+    });
 
     const missingGap = Math.max(0, Number((bestAnchor.total - bestAnchor.score).toFixed(4)));
     if (missingGap <= 0.01) {
@@ -755,7 +778,12 @@
           : '');
       const currRagChars = Number(currentRagLengths[qNum] || 0);
       const supportsPartialCredit = Boolean(q.isMultipleChoice || q.questionType === 'select');
-      const isImmune = Boolean(priorKey && !supportsPartialCredit && qMarks > (missingGap + 0.01));
+      const isImmune = Boolean(
+        priorKey && !supportsPartialCredit && (
+          qMarks > (missingGap + 0.01) ||
+          regressionProvenImmune.has(qNum)
+        )
+      );
 
       if (isImmune) {
         let resolvedKeys;
@@ -792,6 +820,7 @@
         if (priorMeta && typeof priorMeta.confidence === 'number' && priorMeta.confidence < 0.96) riskScore += 20;
         if (currRagChars === 0) riskScore += 15;
         if (Math.abs(qMarks - missingGap) < 0.01) riskScore += 10;
+        if (regressionSuspectQs.has(qNum)) riskScore += 25;
       }
 
       const info = {

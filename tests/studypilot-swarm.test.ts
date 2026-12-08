@@ -4379,5 +4379,43 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
       expect(zeroOptRes.failed).toBe(true);
       expect(zeroOptRes.reasoning).toContain("0 answer options");
     });
+
+    it("computes deterministic Statistics facts (mean, median, mode, quartiles, IQR, variance, SD) and flags cross-attempt regressions", async () => {
+      const path = await import("node:path");
+      const bg = require(path.resolve(process.cwd(), "studypilot/background.js"));
+      const mm = require(path.resolve(process.cwd(), "studypilot/agent/mastermind.js"));
+
+      const statsFacts = bg.runSymbolicVerificationChecks({
+        questionText: "Find the mean, median, mode, Q1, Q3, IQR and population standard deviation of the dataset: 10, 12, 12, 14, 16, 18, 20",
+      });
+      expect(statsFacts).toContain("Stats(n=7)");
+      expect(statsFacts).toContain("sum=102");
+      expect(statsFacts).toContain("median=14");
+      expect(statsFacts).toContain("mode=12");
+      expect(statsFacts).toContain("Q1=12");
+      expect(statsFacts).toContain("Q3=18");
+      expect(statsFacts).toContain("IQR=6");
+
+      // Ensure IPv4 subnet question does NOT trigger spurious Stats output
+      const ipFacts = bg.runSymbolicVerificationChecks({
+        questionText: "For 192.168.10.65/26, what is the network address and range?",
+      });
+      expect(ipFacts).not.toContain("Stats(");
+
+      // Cross-attempt regression diff: Attempt 1 (28/30) vs Attempt 2 (26/30) differing only on Q2 proves Q2 immune in Attempt 1
+      const plan = mm.buildForensicDeltaPlan(
+        [
+          { questionNumber: 1, marks: 1, questionText: "Q1", options: [{ key: "a", cleanText: "A" }] },
+          { questionNumber: 2, marks: 2, questionText: "Q2", options: [{ key: "a", cleanText: "A" }, { key: "b", cleanText: "B" }] },
+        ],
+        [
+          { score: 28, total: 30, selections: { "1": "a", "2": "a" } },
+          { score: 26, total: 30, selections: { "1": "a", "2": "b" } },
+        ],
+        {}
+      );
+      expect(plan.immuneLocks["2"]).toBeDefined();
+      expect(plan.immuneLocks["2"].selectedKey).toBe("a");
+    });
   });
 });
