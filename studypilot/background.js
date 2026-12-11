@@ -79,10 +79,11 @@ let geminiQuotaExhaustedUntil = 0;
 let nvidiaQuotaExhaustedUntil = 0;
 let cerebrasQuotaExhaustedUntil = 0;
 const modelCooldowns = new Map(); // "provider:model" -> unblock timestamp (ms)
+const model429Strikes = new Map(); // "provider:model" -> consecutive 429 count
 
 const GROQ_MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
 const CEREBRAS_MODELS = ['llama-3.3-70b', 'gpt-oss-120b'];
-const FRONTIER_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite'];
+const FRONTIER_GEMINI_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.5-flash', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3-flash-preview'];
 const LITE_GEMINI_MODELS = ['gemini-3.1-flash-lite-preview', 'gemini-flash-lite-latest'];
 const NVIDIA_MODELS = ['stepfun-ai/step-5-preview', 'nvidia/nemotron-3.5-lightning-30b-a3b'];
 
@@ -396,9 +397,13 @@ function markModelCooldown(provider, modelName, status, retryAfterMs = null) {
       if (provider === 'nvidia') nvidiaQuotaExhaustedUntil = Date.now() + 300000;
     }
   } else if (status === 429) {
-    ttlMs = (typeof retryAfterMs === 'number' && retryAfterMs > 0)
+    const key = `${provider}:${modelName}`;
+    const strikes = (model429Strikes.get(key) || 0) + 1;
+    model429Strikes.set(key, strikes);
+    const baseTtl = (typeof retryAfterMs === 'number' && retryAfterMs > 0)
       ? Math.min(15000, Math.max(1500, retryAfterMs))
       : 8000;
+    ttlMs = strikes >= 3 ? 180000 : (strikes === 2 ? 60000 : baseTtl);
   } else if (status === 422) {
     ttlMs = 45000;
   } else if (status === 502 || status === 503 || status === 504) {
@@ -1025,6 +1030,7 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
       if (rawContent) {
         const parsed = safeExtractJson(rawContent);
         if (parsed) {
+          model429Strikes.delete(`${provider}:${modelName}`);
           diagnostics.push(`${provider}/${modelName}:ok`);
           return { parsed, provider, modelName };
         }
@@ -2139,6 +2145,7 @@ if (typeof module !== 'undefined' && module.exports) {
     NVIDIA_MODELS,
     resetProviderCooldowns: () => {
       modelCooldowns.clear();
+      model429Strikes.clear();
       geminiQuotaExhaustedUntil = 0;
       nvidiaQuotaExhaustedUntil = 0;
       cerebrasQuotaExhaustedUntil = 0;

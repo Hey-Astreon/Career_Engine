@@ -1286,8 +1286,8 @@
           audited.usedVision = true;
         }
 
-        // Transient rate-limit / cooldown recovery: wait up to 2 passes (12s, then 18s) before aborting the assessment!
-        const retryDelaysMs = [12000, 18000];
+        // Transient rate-limit / cooldown recovery: wait up to 2 passes (15s, then 25s) before aborting the assessment!
+        const retryDelaysMs = [15000, 25000];
         for (let rIdx = 0; rIdx < retryDelaysMs.length && audited && audited.failed && /429|cooldown|unavailable|timeout/i.test(String(audited.error || audited.reasoning || '')); rIdx++) {
           const waitSec = Math.round(retryDelaysMs[rIdx] / 1000);
           if (activeHud) {
