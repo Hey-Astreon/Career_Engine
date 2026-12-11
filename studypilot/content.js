@@ -1286,23 +1286,28 @@
           audited.usedVision = true;
         }
 
-        // Transient rate-limit / cooldown recovery: wait 10s and retry the question once before aborting the assessment!
-        if (audited && audited.failed && /429|cooldown|unavailable|timeout/i.test(String(audited.error || audited.reasoning || ''))) {
+        // Transient rate-limit / cooldown recovery: wait up to 2 passes (12s, then 18s) before aborting the assessment!
+        const retryDelaysMs = [12000, 18000];
+        for (let rIdx = 0; rIdx < retryDelaysMs.length && audited && audited.failed && /429|cooldown|unavailable|timeout/i.test(String(audited.error || audited.reasoning || '')); rIdx++) {
+          const waitSec = Math.round(retryDelaysMs[rIdx] / 1000);
           if (activeHud) {
             activeHud.setState('solving', {
               total: currentQuestions.length,
               current: step + 1,
               questionNumber: q.questionNumber,
-              statusText: `Rate-limit cooldown (10s) — resuming Q${q.questionNumber}...`
+              statusText: `Rate-limit cooldown (${waitSec}s) — resuming Q${q.questionNumber}...`
             });
           }
-          await new Promise(r => setTimeout(r, 10000));
+          await new Promise(r => setTimeout(r, retryDelaysMs[rIdx]));
           scholarAns = await Scholar.solveQuestion(qForSolve, courseContext, solvePayload);
           audited = Auditor.auditAnswer(q, scholarAns, {
             questionNumber: q.questionNumber,
             previousSelection: prevChoice,
             isRetry: pastAttempts.length > 0
           });
+          if (audited && qImages.length > 0) {
+            audited.usedVision = true;
+          }
         }
 
         // CRITICAL SAFETY LAW: Never silently guess 'a' or submit when AI Cascade failed completely!

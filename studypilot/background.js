@@ -1042,7 +1042,7 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
   } catch (err) {
     diagnostics.push(`${provider}/${modelName}:err(${err.message || 'timeout'})`);
     if (err && (err.name === 'AbortError' || /abort|timeout/i.test(err.message || ''))) {
-      modelCooldowns.set(`${provider}:${modelName}`, Date.now() + 45000);
+      modelCooldowns.set(`${provider}:${modelName}`, Date.now() + 15000);
     }
     console.warn(`[StudyPilot Background] ${provider} (${modelName}) error: ${err.message}`);
   }
@@ -1052,10 +1052,10 @@ async function invokeRawJsonCall({ provider, modelName, systemPrompt, userPrompt
 function getProviderSlots(userConfig = {}) {
   return [
     { provider: 'groq', models: GROQ_MODELS, apiKey: userConfig.groqApiKey || unmaskKey(GROQ_BLOB), timeoutMs: 10000 },
-    { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 10000 },
-    { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: (Date.now() > cerebrasQuotaExhaustedUntil) ? (userConfig.cerebrasApiKey || '') : '', timeoutMs: 7500 },
-    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 10000 },
-    { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 7500 }
+    { provider: 'gemini', models: FRONTIER_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 13000 },
+    { provider: 'cerebras', models: CEREBRAS_MODELS, apiKey: (Date.now() > cerebrasQuotaExhaustedUntil) ? (userConfig.cerebrasApiKey || '') : '', timeoutMs: 8500 },
+    { provider: 'nvidia', models: NVIDIA_MODELS, apiKey: (Date.now() > nvidiaQuotaExhaustedUntil) ? (userConfig.nvidiaApiKey || unmaskKey(NVIDIA_BLOB)) : '', timeoutMs: 11000 },
+    { provider: 'gemini-lite', models: LITE_GEMINI_MODELS, apiKey: (Date.now() > geminiQuotaExhaustedUntil) ? (userConfig.geminiApiKey || unmaskKey(GEMINI_BLOB)) : '', timeoutMs: 10000 }
   ].filter(slot => Boolean(slot.apiKey));
 }
 
@@ -1241,11 +1241,11 @@ async function resolveEffectiveDigest(courseContext, question, existingDigest = 
     const retriever = getStudyPilotRetriever();
     if (book && Array.isArray(book.chunks) && retriever) {
       textbookMeta = { code: book.code, title: book.title, pageCount: book.pageCount };
-      const retrieved = retriever.retrieveTextbookContext(book.chunks, question, 2800);
+      const retrieved = retriever.retrieveTextbookContext(book.chunks, question, 2200);
       if (retrieved && retrieved.contextText) {
         topBookPages = retrieved.topPages || [];
         effectiveDigest = effectiveDigest
-          ? `${effectiveDigest}\n\n${retrieved.contextText}`.slice(0, 3600)
+          ? `${effectiveDigest}\n\n${retrieved.contextText}`.slice(0, 3000)
           : retrieved.contextText;
       }
     }
@@ -1255,7 +1255,7 @@ async function resolveEffectiveDigest(courseContext, question, existingDigest = 
 
 async function executeBackgroundAiSolve(question, courseContext, userConfig = {}) {
   const isWeighted = Boolean(question && question.marks && question.marks >= 2);
-  const deadlineTs = Date.now() + (isWeighted ? 46000 : 38000);
+  const deadlineTs = Date.now() + (isWeighted ? 52000 : 45000);
   const options = Array.isArray(question && question.options) ? question.options : [];
   const excludedTexts = Array.isArray(userConfig.excludedOptionTexts) ? userConfig.excludedOptionTexts : [];
 
@@ -1414,7 +1414,8 @@ async function executeBackgroundAiSolve(question, courseContext, userConfig = {}
     jurorA.selectedKey !== allOfAboveOpt.key.toLowerCase() &&
     /\b(?:all\s+(?:listed\s+)?options|all\s+of\s+the\s+above|all\s+(?:three|four)\s+(?:options|statements)|every\s+option)\b/i.test(summaryBlob)
   );
-  const needsCrossCheck = !primaryQuoteCheck.verified || primaryConf < 0.90 || isWeighted || hasNegativeTrap || hasCompositeOption || hasSummaryContradiction || Boolean(effectiveConfig && (effectiveConfig.forceJury || effectiveConfig.isHighStakes));
+  const minConfForSingleCall = (effectiveConfig && effectiveConfig.isHighStakes) ? 0.96 : 0.90;
+  const needsCrossCheck = !primaryQuoteCheck.verified || primaryConf < minConfForSingleCall || isWeighted || hasNegativeTrap || hasCompositeOption || hasSummaryContradiction || Boolean(effectiveConfig && effectiveConfig.forceJury);
 
   if (!needsCrossCheck) {
     jurorA.councilOutcome = 'textbook-proven';

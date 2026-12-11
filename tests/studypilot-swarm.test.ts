@@ -4433,7 +4433,7 @@ describe("Stride StudyPilot — 5-Agent Swarm Test Suite", () => {
           option_evaluations: { a: "T", b: "F", c: "F", d: "F" },
           lecture_quote: "AWT Frame is a top-level window with a title and a border.",
           summary: "Frame is a top-level window.",
-          confidence: 0.96,
+          confidence: 0.93,
           selectedKey: "a",
         };
         return {
