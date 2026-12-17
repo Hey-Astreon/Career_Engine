@@ -1,0 +1,31 @@
+name: 🛡️ OCI Ampere A1 Auto-Claim Hunter
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  claim-a1:
+    name: ☁️ Claim Free OCI A1 Instance (ap-mumbai-1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 🚀 Run OCI A1 Capacity Hunter
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
+          OCI_REGION: ap-mumbai-1
+        run: node scripts/oci-claim-a1.mjs
