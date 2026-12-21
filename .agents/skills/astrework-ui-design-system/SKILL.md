@@ -1,10 +1,8 @@
 ---
 name: astrework-ui-design-system
 description: >-
-  Complete frontend architecture, curated CSS design tokens (--canvas, --surface, --ink, --blue, --green, --red, --amber, --line),
-  dark mode protocols, typography scales, button hierarchy, workspace dashboard layout (.ce-shell, .ce-rail, .ce-header, .ce-drawer),
-  keyboard shortcuts (Cmd+K, Alt+Shift+A, J/K), and public landing page conversion & Framer Motion rules for Stride
-  (src/app/globals.css, src/app/(workspace)/dashboard/page.tsx, src/app/(public)/page.tsx).
+  Use for Stride (astrework.app) CSS tokens, dark mode, .ce-* dashboard layout, keyboard shortcuts,
+  or public landing page animations. Do NOT load for Coco AI or resume A4 print layout.
 ---
 
 # 🎨 Stride UI Design System, Workspace Geometry & Landing Page Mastery

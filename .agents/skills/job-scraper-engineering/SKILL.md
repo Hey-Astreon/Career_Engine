@@ -1,9 +1,8 @@
 ---
 name: job-scraper-engineering
 description: >-
-  Architectural laws, 4-level multi-engine scraping strategies (Internal APIs, Cheerio HTTP, Playwright, Puppeteer, Selenium),
-  SHA-256 URL & semantic tuple deduplication, 48-hour rolling freshness window, zero-discovery circuit breakers,
-  and 13 active production providers for Stride (src/lib/providers/ & scripts/run-discovery-cli.ts).
+  Use for Stride job scrapers (src/lib/providers/), deduplication hashes, 48h freshness window,
+  zero-discovery circuit breakers, or run-discovery-cli.ts. Do NOT load for UI, resume, or Coco AI tasks.
 ---
 
 # 🕷️ Job Scraper Engineering: Multi-Engine Harvesters, Deduplication & Circuit Breakers

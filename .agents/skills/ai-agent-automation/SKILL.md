@@ -1,10 +1,8 @@
 ---
 name: ai-agent-automation
 description: >-
-  The 4 specialized AI agents, multi-provider LLM routing cascade (Groq, Gemini, Cerebras, NVIDIA NIM),
-  two-stage deterministic + semantic scoring (scorer.ts, batchScorer.ts), resume tailoring & skill front-loading
-  (resumeOptimizer.ts), cover letter/outreach drafting (drafter.ts), anti-AI slop sanitization, and the 4-tier
-  StrideShield fraud & ghost-job detection pipeline (astreShield.ts, astreShield.dict.ts) for Stride (src/lib/ai/).
+  Use for Stride src/lib/ai/ LLM routing, 2-stage ATS scoring, resume tailoring, drafter/outreach,
+  and StrideShield fraud detection. Do NOT load for Coco AI or StudyPilot model pipelines.
 ---
 
 # 🤖 AI Agent Automation, Two-Stage Scoring & AstreShield Fraud Detection Mastery
@@ -32,6 +30,8 @@ Stride partitions intelligence into 4 specialized agents backed by a 5-stage aut
               v (On complete network partition / offline mode)
 [5. Local Deterministic Fallback] ------> (0ms latency, $0 cost, candidate-aware heuristics)
 ```
+
+*(Verified directly against `Stride/src/lib/ai/router.ts`. Note: Coco AI uses a separate live-verified model chain in `coco-ai-expert`.)*
 
 - **Temperature:** `0.2` across all providers for deterministic JSON structure.
 - **Mandatory JSON Sanitizer (`cleanJsonResponse`):** Always strip markdown code fences (` ```json ... ``` `) before calling `JSON.parse()`.
@@ -66,7 +66,7 @@ Stride partitions intelligence into 4 specialized agents backed by a 5-stage aut
 ### 2. Typographic Delimiter Resilience in Cover Letters (`drafter.ts`)
 - Project titles use typographic em-dashes (`"Stride — Autonomous Career Discovery & Application Platform (OCI, Docker, Redis)"`).
 - Always split project titles with `.split(/\s+[—–-]\s+/)[0].trim()` (never literal `.split(" - ")[0]`) so only the clean project name (`"Stride"`) is interpolated into cover letter prose.
-- Never reference retired projects (`IDBI`, `FinSync`, `Axiom Gateway`, `Coco AI`) or prohibited `"Engineer"` candidate titles in `drafter.ts`, `outreachGenerator.ts`, or `screeningHelper.ts`.
+- **Inside Stride candidate cover letters/outreach only** (`drafter.ts`, `outreachGenerator.ts`, `screeningHelper.ts`): never reference retired/unrelated projects (`IDBI`, `FinSync`, `Axiom Gateway`, `Coco AI`) or prohibited `"Engineer"` candidate titles. *(Coco AI remains an active flagship project inside the StudentSuite hub.)*
 
 ### 3. Context-Aware Screening Question AI Grounding (`screeningHelper.ts` & `oracle/route.ts`)
 - **Ban Static Hardcoded Screening Interceptors:** Never intercept screening questions in `content.js` with static hardcoded strings. All screening questions must be evaluated dynamically by the Screening Q&A Vault or AI Oracle.

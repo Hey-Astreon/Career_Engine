@@ -1,11 +1,9 @@
 ---
 name: astrepilot-and-tracker
 description: >-
-  Complete system design for the AstrePilot Chrome Extension (Manifest V3 background.js, content.js, closed Shadow DOM
-  #astrepilot-hud-host, esc() XSS sanitization, UCDE combobox engine, zero-click synthetic resume upload, multi-step
-  form state machine, Smart Q&A Semantic Vault) and the Stride Application Tracker Pipeline (2-stage submission
-  confirmation, canonical URL deduplication, Days Silent Follow-up Studio, and 4-in-1 spreadsheet export engine)
-  across extension/, src/lib/autopilot/, src/app/api/autopilot/, src/app/(workspace)/applications/, and src/lib/exportEngine.ts.
+  Use for StridePilot/AstrePilot Chrome extension (Stride/extension/), autofill pillars (UCDE comboboxes,
+  synthetic PDF upload, multi-step state machine, Q&A vault), /applications tracker, or spreadsheet exports.
+  Do NOT load for StudyPilot (AMIGO/Moodle) or Coco AI.
 ---
 
 # 🛸 AstrePilot Browser Extension & Application Tracker Pipeline Mastery

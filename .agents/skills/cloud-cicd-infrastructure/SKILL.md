@@ -1,11 +1,8 @@
 ---
 name: cloud-cicd-infrastructure
 description: >-
-  Complete cloud infrastructure, database, and CI/CD architecture for Stride: Oracle Cloud (OCI Ampere A1 ARM64
-  4 OCPU / 24GB RAM, PUPPETEER_EXECUTABLE_PATH, shm_size 2gb), Caddy HTTP/3 QUIC SSL termination, Docker Compose
-  isolation, Prisma 7 + Turso Cloud LibSQL (@prisma/adapter-libsql, serverExternalPackages, Vitest DB isolation in
-  src/lib/db.ts), 3-hour GitHub Actions cron (.github/workflows/job-sync.yml), verify-turso.cjs secret auto-recovery,
-  and Watchtower 60s continuous deployment.
+  Use for Stride OCI deployment, Docker/Caddy, Prisma 7 + Turso LibSQL (src/lib/db.ts),
+  next.config.ts bundling, or .github/workflows/job-sync.yml. Do NOT load for Coco AI or UI tasks.
 ---
 
 # ☁️ Oracle Cloud ARM64, Prisma 7 + Turso LibSQL & GitHub Actions CI/CD Mastery
@@ -17,7 +14,7 @@ This unified skill governs Stride's production cloud infrastructure (`Caddyfile`
 ## ☁️ PART 1: ORACLE CLOUD (OCI) AMPERE A1 ARM64 & CADDY REVERSE PROXY
 
 ### 1. OCI Ampere A1 ARM64 Hardware & Container Constraints
-- **Instance:** 4 ARM64 OCPUs (Ampere Altra), 24 GB RAM, 200 GB NVMe Boot Volume, Ubuntu 24.04 LTS (`ap-mumbai-1`, IP `137.23.43.128`, domain `stride.app`).
+- **Target Instance (When Provisioned):** 4 ARM64 OCPUs (Ampere Altra), 24 GB RAM, 200 GB NVMe, Ubuntu 24.04 LTS (`ap-mumbai-1`; canonical production domain in `next.config.ts` is `https://astrework.app`, redirecting `astrework.vercel.app` $\rightarrow$ `astrework.app`). *(Capacity Note, Dec 2026: OCI `ap-mumbai-1` `VM.Standard.A1.Flex` free-tier capacity hit "Out of capacity" during re-provisioning — verify instance state before assuming `137.23.43.128` is live.)*
 - **ARM64 Chromium Law (`PUPPETEER_EXECUTABLE_PATH`):** Never rely on default x64 Chromium downloads on ARM64 processors. Always point Puppeteer/Playwright to system Chromium via `process.env.PUPPETEER_EXECUTABLE_PATH` and allocate `shm_size: '2gb'` in Docker to prevent renderer crashes.
 - **Next.js Standalone Webpack Law (`next.config.ts`):** Native LibSQL binaries (`@libsql/client` and `@prisma/adapter-libsql`) MUST be listed in `serverExternalPackages` in `next.config.ts` so Webpack/Turbopack never bundles them into broken server chunks.
 
