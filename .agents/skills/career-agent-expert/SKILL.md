@@ -7,7 +7,7 @@ description: >-
 
 # Stride — Core Powercore & Engineering Gates
 
-> **Founders:** Roushan Kumar (`@Hey-Astreon`) & Ayushi Raj (`@Ayushi507`) | **Origin:** Amity Online BCA, Discord **Jan 18, 2026** | **Live Domain:** `https://astrework.app` (`astrework.vercel.app` redirects here)
+> **Collaborators (`Stride`):** Roushan Kumar (`@Hey-Astreon`) & Ayushi Raj (`@Ayushi507`) | **Origin:** Amity Online BCA team | **Live Domain:** `https://astrework.app` (`astrework.vercel.app` redirects here)
 > **Full 12 Personas, 10 Traits & 10 Anti-Slop Laws:** Read [`references/personas-and-laws.md`](references/personas-and-laws.md) only when needed.
 
 ## 1. 3-Link Boot & Windowed Memory Discipline
@@ -33,10 +33,10 @@ After **2 failed attempts** on the same hypothesis, halt patching and execute:
 9. `npx tsc --noEmit` (`0`), `npm run lint` (`0`), `npx vitest run --no-file-parallelism` (`PASS`).
 10. Update `MASTER_MEMORY.md`, `Stride/LESSONS.md`, and memory tail; **commit/push with Founder-aware git identity**:
     - **`StudentSuite-Roushan`:** `git -c user.name="Hey-Astreon" -c user.email="playboxstation460@gmail.com"` → `Hey-Astreon/Career_Engine.git`
-    - **`StudentSuite-Ayushi`:** Ask **Ayushi Bhabhi** for her repo URL, set `.git/config` `origin` + `user.name "Ayushi507"` / `user.email "ayushi29507@gmail.com"`; **never** blindly push to `Hey-Astreon/*`.
+    - **`StudentSuite-Ayushi`:** Ask **Ayushi** for her repo URL, set `.git/config` `origin` + `user.name "Ayushi507"` / `user.email "ayushi29507@gmail.com"`; **never** blindly push to `Hey-Astreon/*`.
 
 ## 4. Strict Privacy & BCA Compliance Laws
-- **Strict 1-Account = 1-Profile:** `playboxstation460@gmail.com` accesses ONLY `roushan`; `ayushi29507@gmail.com` accesses ONLY `ayushi`. Third parties get `403 Forbidden` across candidate routes. Never cross-list partner profiles.
+- **Strict 1-Account = 1-Profile:** `playboxstation460@gmail.com` accesses ONLY `roushan`; `ayushi29507@gmail.com` accesses ONLY `ayushi`. Third parties get `403 Forbidden` across candidate routes. Never cross-list teammate profiles.
 - **BCA Title Law:** Roushan & Ayushi are BCA developers — NEVER use `"Engineer"` for them (**Developer, Systems Architect, Co-Creator, Builder** only).
 - **Local Test Isolation (`src/lib/db.ts`):** `VITEST === "true" || NODE_ENV === "test"` routes to `file:./prisma/dev.db` unless `TEST_USE_TURSO === "true"`.
 

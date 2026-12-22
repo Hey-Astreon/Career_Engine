@@ -11,4 +11,4 @@
 - [Docs] README counts & models drifted silently -> Hand-typed prose never re-derived -> Re-derive route/provider/test/model counts directly from source files in the same session.
 - [DB/Tests] Automated tests could touch prod Turso -> `src/lib/db.ts` guards `VITEST === "true" || NODE_ENV === "test"` -> Always route tests to local `file:./prisma/dev.db` unless `TEST_USE_TURSO === "true"`.
 - [Docs/Memory] `CAREER_ENGINE_MASTER_MEMORY_BACKUP.md` is 6,712 lines -> Full reads blow free-tier token budgets -> Read this file + latest tail only (or run `node scripts/archive-master-memory.cjs --apply`).
-- [Git/DualFounder] Hardcoded `Hey-Astreon` pushes break Ayushi Bhabhi's `@Ayushi507` repos -> Never push blindly from `StudentSuite-Ayushi`; ask for her URL & update `.git/config`.
+- [Git/DualFounder] Hardcoded `Hey-Astreon` pushes break Ayushi's `@Ayushi507` repos -> Never push blindly from `StudentSuite-Ayushi`; ask for her URL & update `.git/config`.
