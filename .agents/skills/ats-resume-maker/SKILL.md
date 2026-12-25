@@ -1,13 +1,16 @@
 ---
 name: ats-resume-maker
 description: >-
-  Use for Stride /resume-maker, /resume-builder, src/lib/resumeBaseline.ts, canonical A4 PDF generation,
-  or recruiter/ATS resume formatting. Do NOT load for Coco AI, StudyPilot, or scraper tasks.
+  Use for Stride /resume-maker, /resume-builder, CV formatting, src/lib/resumeBaseline.ts,
+  canonical A4 PDF generation, generate-all-candidate-resumes, ats_validator, or recruiter/ATS
+  resume checks. For cover letters/outreach prose load ai-agent-automation instead.
+  Do NOT load for Coco AI, StudyPilot, or scraper tasks.
 ---
 
 # Stride ATS Resume Maker — Core Invariants
 
 > **CSS sheet snippet, F-scan model & Flexbox hanging-indent JSX:** Read [`references/a4-css-and-psychology.md`](references/a4-css-and-psychology.md) only when modifying layouts or print CSS.
+> **Shared UI/UX & a11y gate (for `/resume-maker` editor UI & PDF links):** `.agents/skills/suite-execution-kernel/references/ui-ux-qa.md`.
 
 ## 1. Candidate Positioning & Zero Plagiarism
 - **Style B Headlines:** Roushan = `Software Developer — Backend & Cloud`; Ayushi = `Software Developer — Full-Stack & AI`.
@@ -23,7 +26,7 @@ description: >-
 - **Education:** `Bachelor of Computer Applications (BCA) — Amity University Noida | Expected Graduation: 2027` (`2nd Year Undergraduate | Relevant Coursework: ...`), no duplicate availability text.
 
 ## 3. 4-Point Atomic Sync Pipeline (Inside `Stride/`)
-1. `node scripts/generate-all-candidate-resumes.mjs` (updates PDFs + verifies `overflow: false`, `maxSkillLines: 1`, `maxBulletLines: 2`).
+1. `node scripts/generate-all-candidate-resumes.mjs` (updates PDFs + verifies `overflow: false`, `maxSkillLines: 1`, `maxBulletLines: 2`; validate structure with `src/lib/ai/ats_validator.ts`).
 2. `Stride/src/lib/resumeBaseline.ts` (`ROUSHAN_MASTER_RESUME_BASELINE`, `AYUSHI_MASTER_RESUME_BASELINE`).
 3. `Stride/prisma/seed.ts` & `Stride/scripts/seed-candidate-profiles.ts`.
-4. `node scripts/sync-master-profiles.cjs` (syncs profiles, 6 projects, 6 virtual experiences to Turso Cloud).
+4. `node scripts/sync-master-profiles.cjs` (syncs master candidate profiles, 6 projects, 6 virtual experiences to Turso Cloud — distinct from `npm run db:sync:turso` / `scripts/sync-to-turso.mjs`, which copies local `prisma/dev.db` -> Turso).

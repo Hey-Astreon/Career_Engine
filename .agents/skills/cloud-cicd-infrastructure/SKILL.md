@@ -1,66 +1,41 @@
 ---
 name: cloud-cicd-infrastructure
 description: >-
-  Use for Stride OCI deployment, Docker/Caddy, Prisma 7 + Turso LibSQL (src/lib/db.ts),
-  next.config.ts bundling, or .github/workflows/job-sync.yml. Do NOT load for Coco AI or UI tasks.
+  Use for Stride OCI deployment, Dockerfile, Caddyfile, docker-compose.prod.yml, Redis, Watchtower,
+  Prisma 7 + Turso LibSQL (src/lib/db.ts), vitest DB isolation, verify-turso, prisma db push,
+  next.config.ts bundling, or .github/workflows/job-sync.yml.
+  Do NOT load for Coco AI, StudyPilot, Supabase, or UI tasks.
 ---
 
-# ☁️ Oracle Cloud ARM64, Prisma 7 + Turso LibSQL & GitHub Actions CI/CD Mastery
+# OCI ARM64, Prisma 7 + Turso LibSQL & GitHub Actions CI/CD
 
-This unified skill governs Stride's production cloud infrastructure (`Caddyfile`, `docker-compose.prod.yml`, `Dockerfile`), database persistence layer (`prisma/schema.prisma`, `src/lib/db.ts`, `next.config.ts`), and automated CI/CD pipelines (`.github/workflows/job-sync.yml`, `scripts/verify-turso.cjs`).
+Governs `Caddyfile`, `docker-compose.prod.yml`, `Dockerfile`, `prisma/schema.prisma`, `src/lib/db.ts`, `next.config.ts`, `.github/workflows/`, and `scripts/verify-turso.cjs`.
 
----
+> **Shared security/Docker/CI gate:** `.agents/skills/suite-execution-kernel/references/security-arch-gate.md`.
 
-## ☁️ PART 1: ORACLE CLOUD (OCI) AMPERE A1 ARM64 & CADDY REVERSE PROXY
+## 1. OCI Ampere A1 ARM64 & Caddy Reverse Proxy
+- **Target Hardware (When Provisioned):** 4 ARM64 OCPUs, 24 GB RAM, 200 GB NVMe, Ubuntu 24.04 LTS (`ap-mumbai-1`; production domain `https://astrework.app`). *(Dec 2026: `VM.Standard.A1.Flex` free-tier capacity hit "Out of capacity" — verify instance state before assuming `137.23.43.128` is live.)*
+- **ARM64 Chromium Law:** Point Puppeteer/Playwright to system Chromium via `process.env.PUPPETEER_EXECUTABLE_PATH` and set `shm_size: '2gb'` in Docker to prevent renderer crashes.
+- **Next.js Standalone Bundling (`next.config.ts`):** Keep `@libsql/client` and `@prisma/adapter-libsql` in `serverExternalPackages` so Webpack/Turbopack never bundles native LibSQL binaries into broken server chunks.
+- **Network Policy (`Caddyfile` vs current `docker-compose.prod.yml`):** Target public ingress is `80/TCP`, `443/TCP+UDP` (Caddy HTTP/3 + Let's Encrypt), and restricted `22/TCP` (`ufw` + `fail2ban`), with Next.js (`:3000`), FastAPI (`:8000`), and Redis 7 (`:6379`, `--maxmemory 1024mb --maxmemory-policy allkeys-lru`) internal-only. **Current drift (Track 0):** `docker-compose.prod.yml:8-9` still publishes `"3000:3000"` on all interfaces, Redis lacks `requirepass`, and Watchtower mounts `/var/run/docker.sock` tracking mutable `:latest`.
 
-### 1. OCI Ampere A1 ARM64 Hardware & Container Constraints
-- **Target Instance (When Provisioned):** 4 ARM64 OCPUs (Ampere Altra), 24 GB RAM, 200 GB NVMe, Ubuntu 24.04 LTS (`ap-mumbai-1`; canonical production domain in `next.config.ts` is `https://astrework.app`, redirecting `astrework.vercel.app` $\rightarrow$ `astrework.app`). *(Capacity Note, Dec 2026: OCI `ap-mumbai-1` `VM.Standard.A1.Flex` free-tier capacity hit "Out of capacity" during re-provisioning — verify instance state before assuming `137.23.43.128` is live.)*
-- **ARM64 Chromium Law (`PUPPETEER_EXECUTABLE_PATH`):** Never rely on default x64 Chromium downloads on ARM64 processors. Always point Puppeteer/Playwright to system Chromium via `process.env.PUPPETEER_EXECUTABLE_PATH` and allocate `shm_size: '2gb'` in Docker to prevent renderer crashes.
-- **Next.js Standalone Webpack Law (`next.config.ts`):** Native LibSQL binaries (`@libsql/client` and `@prisma/adapter-libsql`) MUST be listed in `serverExternalPackages` in `next.config.ts` so Webpack/Turbopack never bundles them into broken server chunks.
-
-### 2. VCN Security & Caddy HTTP/3 QUIC Reverse Proxy (`Caddyfile`)
-- **Ingress Policy:** Only `80/TCP`, `443/TCP+UDP` (Caddy HTTP/3 QUIC + automated Let's Encrypt TLS), and restricted `22/TCP` (key-only SSH with `ufw` & `fail2ban`) are exposed publicly.
-- **Internal Docker Bridge:** Next.js (`:3000`), Python FastAPI Agent (`:8000`), and Redis 7 Alpine (`:6379`, `--maxmemory 1024mb --maxmemory-policy allkeys-lru`) stay isolated on internal networks.
-
----
-
-## 💾 PART 2: PRISMA 7 + TURSO CLOUD LIBSQL & VITEST ISOLATION (`src/lib/db.ts`)
-
-### 1. Dual-Environment LibSQL Adapter Architecture
-Stride uses **Prisma 7** with `@prisma/adapter-libsql` and `@libsql/client`:
-- **Production / Cloud Sync:** Connects to Turso Cloud (`libsql://astrework-db-hey-astreon.aws-ap-south-1.turso.io`) using `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`.
-- **Local Development & Vitest Test Isolation (`src/lib/db.ts`):**
+## 2. Prisma 7 + Turso Cloud LibSQL & Vitest Isolation (`src/lib/db.ts`)
+- **Production / Cloud Sync:** Turso Cloud (`libsql://astrework-db-hey-astreon.aws-ap-south-1.turso.io`) via `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`.
+- **Vitest Isolation Law:**
   ```ts
   const isTestEnv = process.env.VITEST === "true" || process.env.NODE_ENV === "test";
   const rawTursoUrl = isTestEnv && process.env.TEST_USE_TURSO !== "true"
     ? undefined
     : process.env.TURSO_DATABASE_URL?.trim();
   ```
-  - **Inviolable Law:** Automated tests (`npx vitest run`) must ALWAYS default to local SQLite (`file:./prisma/dev.db`) unless `TEST_USE_TURSO === "true"` is explicitly passed. This prevents test runs from mutating production Turso Cloud data or failing when offline.
+  Automated tests (`npx vitest run`) always route to local SQLite (`file:./prisma/dev.db`) unless `TEST_USE_TURSO === "true"` is explicitly passed.
+- **Essential Commands (distinct sync scripts!):**
+  - Push local SQLite schema: `npx prisma db push --url file:./prisma/dev.db` *(Prisma 7 `db push` rejects `--skip-generate`)*
+  - Regenerate client: `npx prisma generate`
+  - Sync **local `prisma/dev.db` → Turso**: `npm run db:sync:turso` (`scripts/sync-to-turso.mjs`)
+  - Sync **master candidate profiles/projects/virtual experiences → Turso**: `node scripts/sync-master-profiles.cjs`
 
-### 2. Essential Prisma 7 Commands
-- **Push Schema to Local SQLite:** `npx prisma db push --url file:./prisma/dev.db` *(Note: Prisma 7 `db push` does not accept `--skip-generate`)*.
-- **Regenerate Prisma Client:** `npx prisma generate`
-- **Sync Master Profiles to Turso Cloud:** `node scripts/sync-master-profiles.cjs`
-
----
-
-## ⚙️ PART 3: GITHUB ACTIONS 3-HOUR CRON & WATCHTOWER CD (`.github/workflows/job-sync.yml`)
-
-```
-[GitHub Actions 3-Hour Cron (0 */3 * * *)]
-         │
-         ▼
-[Step 1: node scripts/verify-turso.cjs] -> (Auto-heals inverted URL/JWT secrets & pings SELECT 1)
-         │
-         ▼
-[Step 2: npx tsx scripts/run-discovery-cli.ts] -> (Harvests 13 providers into Turso Cloud within 10m cap)
-```
-
-### 1. Preflight Secret Inversion Auto-Recovery (`scripts/verify-turso.cjs`)
-- Automatically inspects `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`.
-- If a JWT (`eyJ...`) was accidentally pasted into `TURSO_DATABASE_URL` and the `libsql://` URL into `TURSO_AUTH_TOKEN`, `verify-turso.cjs` swaps them back in memory, normalizes `https://` to `libsql://`, verifies connectivity via `SELECT 1`, and exports the repaired variables to `$GITHUB_ENV`.
-
-### 2. Watchtower Zero-Downtime Container Delivery
-- Watchtower runs on the OCI VM (`--interval 60 --cleanup --include-stopped`), polling GHCR (`ghcr.io/hey-astreon/career_engine:latest`) every 60 seconds to perform graceful container swaps and prune dangling images automatically.
-
+## 3. GitHub Actions 3-Hour Cron & Watchtower CD (`.github/workflows/job-sync.yml`)
+1. **`node scripts/verify-turso.cjs`:** Checks `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN`, auto-swaps accidentally inverted URL vs `eyJ...` JWT values in memory, normalizes `https://` -> `libsql://`, pings `SELECT 1`, and writes repaired vars to `$GITHUB_ENV`. *(Track 0: sanitize newlines / use randomized `<<EOF` delimiter on `GITHUB_ENV` writes.)*
+2. **`npx tsx scripts/run-discovery-cli.ts`:** Runs the 13 providers into Turso Cloud within the 10m cap.
+3. **Watchtower (`--interval 60 --cleanup --include-stopped`):** Polls `ghcr.io/hey-astreon/career_engine:latest` every 60s on the OCI VM. *(Track 0: pin SHA actions, tighten `ci.yml` `contents: read`, add `concurrency:` to `job-sync.yml`.)*
