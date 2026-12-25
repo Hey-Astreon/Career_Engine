@@ -1,5 +1,9 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth/next";
 import { PlatformSource } from "@prisma/client";
+import { authOptions } from "@/lib/auth";
+import { verifyAutopilotToken, extractBearerToken } from "@/lib/autopilot/tokenUtils";
 import { ingestNormalizedJobs } from "@/lib/providers/registry";
 import { NormalizedJob } from "@/lib/providers/types";
 import {
@@ -14,14 +18,76 @@ import {
 } from "@/lib/providers/normalize";
 import { cache } from "@/lib/cache/redis";
 
-const CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type",
-};
+const MAX_IMPORT_BATCH_SIZE = 200;
+const ALLOWED_ORIGIN_EXACT = new Set([
+  "https://astrework.app",
+  "https://www.astrework.app",
+]);
 
-export async function OPTIONS() {
-  return new NextResponse(null, { status: 204, headers: CORS });
+function isAllowedOrigin(origin: string | null): origin is string {
+  if (!origin) return false;
+  return (
+    ALLOWED_ORIGIN_EXACT.has(origin) ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
+    /^chrome-extension:\/\/[a-p]{32}$/.test(origin)
+  );
+}
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get("origin");
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    Vary: "Origin",
+  };
+  if (isAllowedOrigin(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+  return headers;
+}
+
+function timingSafeSecretMatch(provided: string, expected: string): boolean {
+  const a = crypto.createHash("sha256").update(provided).digest();
+  const b = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+async function isAuthorizedImporter(req: Request): Promise<boolean> {
+  const bearer = extractBearerToken(req.headers.get("Authorization"));
+  if (bearer) {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    if (cronSecret && timingSafeSecretMatch(bearer, cronSecret)) {
+      return true;
+    }
+    if (verifyAutopilotToken(bearer)) {
+      return true;
+    }
+  }
+
+  try {
+    const session = await getServerSession(authOptions);
+    if (session?.user?.id || session?.user?.email) {
+      return true;
+    }
+  } catch {}
+
+  return false;
+}
+
+function sanitizeHttpUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function OPTIONS(req: Request) {
+  return new NextResponse(null, { status: 204, headers: buildCorsHeaders(req) });
 }
 
 export interface IngestJobPayloadItem {
@@ -36,12 +102,30 @@ export interface IngestJobPayloadItem {
 }
 
 export async function POST(req: Request) {
+  const cors = buildCorsHeaders(req);
   try {
+    if (!(await isAuthorizedImporter(req))) {
+      return NextResponse.json(
+        { success: false, error: "Unauthorized" },
+        { status: 401, headers: cors }
+      );
+    }
+
     const body = await req.json().catch(() => null);
     if (!body || !Array.isArray(body.jobs)) {
       return NextResponse.json(
         { success: false, error: "Invalid payload. 'jobs' array is required." },
-        { status: 400, headers: CORS }
+        { status: 400, headers: cors }
+      );
+    }
+
+    if (body.jobs.length > MAX_IMPORT_BATCH_SIZE) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Batch size exceeds maximum of ${MAX_IMPORT_BATCH_SIZE} jobs.`,
+        },
+        { status: 400, headers: cors }
       );
     }
 
@@ -59,6 +143,12 @@ export async function POST(req: Request) {
 
     for (const item of rawJobs) {
       if (!item.title || !item.company || !item.url) {
+        rejectedCount++;
+        continue;
+      }
+
+      const cleanUrl = sanitizeHttpUrl(String(item.url));
+      if (!cleanUrl) {
         rejectedCount++;
         continue;
       }
@@ -87,7 +177,6 @@ export async function POST(req: Request) {
         continue;
       }
 
-      const cleanUrl = item.url.split("?")[0].trim();
       const postedAt = item.postedAt ? new Date(item.postedAt) : new Date();
 
       const signals = determineOpportunitySignals({
@@ -133,7 +222,7 @@ export async function POST(req: Request) {
           updated: 0,
           message: "No roles matched remote 0-3 YOE developer criteria.",
         },
-        { headers: CORS }
+        { headers: cors }
       );
     }
 
@@ -154,13 +243,13 @@ export async function POST(req: Request) {
         inserted: insertedCount,
         updated: updatedCount,
       },
-      { headers: CORS }
+      { headers: cors }
     );
   } catch (error) {
     console.error("[api/jobs/import] Error ingesting jobs:", error);
     return NextResponse.json(
       { success: false, error: "Internal Server Error" },
-      { status: 500, headers: CORS }
+      { status: 500, headers: cors }
     );
   }
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
+import { verifyAutopilotToken, extractBearerToken } from "@/lib/autopilot/tokenUtils";
 import { randomUUID } from "crypto";
 import { db } from "@/lib/db";
 import { runAllProviders, ingestNormalizedJobs } from "@/lib/providers/registry";
@@ -158,8 +159,26 @@ export async function POST() {
   }
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
+    const bearer = extractBearerToken(req.headers.get("authorization"));
+    const tokenUserId = bearer ? verifyAutopilotToken(bearer) : null;
+    let isAuthed = Boolean(tokenUserId);
+
+    if (!isAuthed) {
+      try {
+        const session = await getServerSession(authOptions);
+        isAuthed = Boolean(session?.user?.id || session?.user?.email);
+      } catch {}
+    }
+
+    if (!isAuthed) {
+      return NextResponse.json(
+        { success: false, error: "Unauthorized" },
+        { status: 401 }
+      );
+    }
+
     const mixedJobs = await cache.getOrSet("feed:active:v1", 300, async () => {
       const sevenDaysAgo = new Date(Date.now() - MAX_POSTING_AGE_DAYS * 86400000);
       const twoDaysAgo = new Date(Date.now() - PROBATION_MAX_AGE_DAYS * 86400000);

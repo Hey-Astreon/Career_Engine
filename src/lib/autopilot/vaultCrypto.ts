@@ -4,19 +4,56 @@ const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12; // Standard 96-bit IV for GCM
 const AUTH_TAG_LENGTH = 16;
 
+const TEST_ONLY_VAULT_SEED = "vitest-local-credential-vault-key";
+
 /**
- * Derives a consistent 32-byte (256-bit) encryption key.
- * Prioritizes CREDENTIAL_VAULT_KEY from env, or defensively derives
- * a stable 256-bit SHA-256 hash from NEXTAUTH_SECRET to prevent server
- * crashes during local development or staging.
+ * Derives a consistent 32-byte (256-bit) encryption key using SHA-256.
+ * Fails fast outside test environments when neither CREDENTIAL_VAULT_KEY
+ * nor NEXTAUTH_SECRET is configured.
  */
 function getVaultKey(): Buffer {
-  const customKey = process.env.CREDENTIAL_VAULT_KEY;
+  const customKey = process.env.CREDENTIAL_VAULT_KEY?.trim();
+  const authSecret = process.env.NEXTAUTH_SECRET?.trim();
+  const source = customKey || authSecret;
+
+  if (!source) {
+    if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
+      return crypto.createHash("sha256").update(TEST_ONLY_VAULT_SEED).digest();
+    }
+    throw new Error(
+      "[vaultCrypto] CREDENTIAL_VAULT_KEY or NEXTAUTH_SECRET is required outside test environments."
+    );
+  }
+
+  return crypto.createHash("sha256").update(source).digest();
+}
+
+/**
+ * Backwards-compatible legacy key derivation (raw 32-byte UTF-8 slice).
+ * Used ONLY during decryptPassword when primary SHA-256 key verification fails.
+ */
+function getLegacySlicedVaultKey(): Buffer | null {
+  const customKey = process.env.CREDENTIAL_VAULT_KEY?.trim();
   if (customKey && customKey.length >= 32) {
     return Buffer.from(customKey.slice(0, 32), "utf8");
   }
-  const secretSource = customKey || process.env.NEXTAUTH_SECRET || "stride-credential-vault-secret-dev";
-  return crypto.createHash("sha256").update(secretSource).digest();
+  return null;
+}
+
+function tryDecryptWithKey(
+  iv: Buffer,
+  authTag: Buffer,
+  encryptedHex: string,
+  key: Buffer
+): string {
+  const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, {
+    authTagLength: AUTH_TAG_LENGTH,
+  });
+  decipher.setAuthTag(authTag);
+
+  let decrypted = decipher.update(encryptedHex, "hex", "utf8");
+  decrypted += decipher.final("utf8");
+  return decrypted;
 }
 
 /**
@@ -38,28 +75,33 @@ export function encryptPassword(plainText: string): string {
 
 /**
  * Decrypts an AES-256-GCM ciphertext payload back into plaintext.
+ * Falls back once to the legacy 32-byte UTF-8 slice key for older rows.
  */
 export function decryptPassword(cipherPayload: string): string {
   if (!cipherPayload) return "";
+  const parts = cipherPayload.split(":");
+  if (parts.length !== 3) {
+    // In case legacy unencrypted or mismatched string was stored
+    return cipherPayload;
+  }
+
+  const primaryKey = getVaultKey();
+  const [ivHex, authTagHex, encryptedHex] = parts;
+  const iv = Buffer.from(ivHex, "hex");
+  const authTag = Buffer.from(authTagHex, "hex");
+
   try {
-    const parts = cipherPayload.split(":");
-    if (parts.length !== 3) {
-      // In case legacy unencrypted or mismatched string was stored
-      return cipherPayload;
+    return tryDecryptWithKey(iv, authTag, encryptedHex, primaryKey);
+  } catch (primaryErr) {
+    const legacyKey = getLegacySlicedVaultKey();
+    if (legacyKey && !legacyKey.equals(primaryKey)) {
+      try {
+        return tryDecryptWithKey(iv, authTag, encryptedHex, legacyKey);
+      } catch {
+        // Fall through to unified log below
+      }
     }
-    const [ivHex, authTagHex, encryptedHex] = parts;
-    const iv = Buffer.from(ivHex, "hex");
-    const authTag = Buffer.from(authTagHex, "hex");
-    const key = getVaultKey();
-
-    const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
-    decipher.setAuthTag(authTag);
-
-    let decrypted = decipher.update(encryptedHex, "hex", "utf8");
-    decrypted += decipher.final("utf8");
-    return decrypted;
-  } catch (err) {
-    console.error("[vaultCrypto] Decryption failed:", err);
+    console.error("[vaultCrypto] Decryption failed:", primaryErr);
     return "";
   }
 }

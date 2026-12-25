@@ -5,14 +5,38 @@ import { db } from "@/lib/db";
 import { verifyAutopilotToken, extractBearerToken } from "@/lib/autopilot/tokenUtils";
 import { encryptPassword, decryptPassword, generateCompliantPassword } from "@/lib/autopilot/vaultCrypto";
 
-const CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type",
-};
+const ALLOWED_ORIGIN_EXACT = new Set([
+  "https://astrework.app",
+  "https://www.astrework.app",
+]);
 
-export async function OPTIONS() {
-  return new NextResponse(null, { status: 204, headers: CORS });
+function isAllowedOrigin(origin: string | null): origin is string {
+  if (!origin) return false;
+  return (
+    ALLOWED_ORIGIN_EXACT.has(origin) ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
+    /^chrome-extension:\/\/[a-p]{32}$/.test(origin)
+  );
+}
+
+function buildCorsHeaders(req: Request, noStore = false): Record<string, string> {
+  const origin = req.headers.get("origin");
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    Vary: "Origin",
+  };
+  if (noStore) {
+    headers["Cache-Control"] = "no-store";
+  }
+  if (isAllowedOrigin(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+  return headers;
+}
+
+export async function OPTIONS(req: Request) {
+  return new NextResponse(null, { status: 204, headers: buildCorsHeaders(req) });
 }
 
 /**
@@ -58,10 +82,11 @@ function normalizeSitePattern(input: string): string {
  * - Otherwise: returns all saved site credentials for the user
  */
 export async function GET(req: Request) {
+  const cors = buildCorsHeaders(req, true);
   try {
     const userId = await resolveUserId(req);
     if (!userId) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: CORS });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: cors });
     }
 
     const { searchParams } = new URL(req.url);
@@ -69,7 +94,7 @@ export async function GET(req: Request) {
     // Dynamic compliant password generator
     if (searchParams.get("generate") === "true") {
       const generated = generateCompliantPassword(16);
-      return NextResponse.json({ password: generated }, { headers: CORS });
+      return NextResponse.json({ password: generated }, { headers: cors });
     }
 
     const siteUrl = searchParams.get("siteUrl");
@@ -77,7 +102,7 @@ export async function GET(req: Request) {
     if (siteUrl) {
       const host = normalizeSitePattern(siteUrl);
       if (!host) {
-        return NextResponse.json({ credential: null }, { headers: CORS });
+        return NextResponse.json({ credential: null }, { headers: cors });
       }
 
       // 1. Exact match on normalized host
@@ -106,7 +131,7 @@ export async function GET(req: Request) {
       }
 
       if (!credential) {
-        return NextResponse.json({ credential: null }, { headers: CORS });
+        return NextResponse.json({ credential: null }, { headers: cors });
       }
 
       // Update lastUsedAt asynchronously
@@ -128,7 +153,7 @@ export async function GET(req: Request) {
             lastUsedAt: credential.lastUsedAt,
           },
         },
-        { headers: CORS }
+        { headers: cors }
       );
     }
 
@@ -149,10 +174,10 @@ export async function GET(req: Request) {
       updatedAt: c.updatedAt,
     }));
 
-    return NextResponse.json({ credentials: safeList }, { headers: CORS });
+    return NextResponse.json({ credentials: safeList }, { headers: cors });
   } catch (err: unknown) {
     console.error("[api/autopilot/credentials/GET]", err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Internal error" }, { status: 500, headers: CORS });
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Internal error" }, { status: 500, headers: cors });
   }
 }
 
@@ -162,10 +187,11 @@ export async function GET(req: Request) {
  * Saves or updates a site credential in the encrypted vault.
  */
 export async function POST(req: Request) {
+  const cors = buildCorsHeaders(req);
   try {
     const userId = await resolveUserId(req);
     if (!userId) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: CORS });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: cors });
     }
 
     const body = await req.json();
@@ -174,13 +200,13 @@ export async function POST(req: Request) {
     if (!siteUrl || !loginId || !password) {
       return NextResponse.json(
         { error: "Missing required fields: siteUrl, loginId, password" },
-        { status: 400, headers: CORS }
+        { status: 400, headers: cors }
       );
     }
 
     const host = normalizeSitePattern(siteUrl);
     if (!host) {
-      return NextResponse.json({ error: "Invalid siteUrl" }, { status: 400, headers: CORS });
+      return NextResponse.json({ error: "Invalid siteUrl" }, { status: 400, headers: cors });
     }
 
     const encrypted = encryptPassword(String(password).trim());
@@ -217,11 +243,11 @@ export async function POST(req: Request) {
           loginId: saved.loginId,
         },
       },
-      { headers: CORS }
+      { headers: cors }
     );
   } catch (err: unknown) {
     console.error("[api/autopilot/credentials/POST]", err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Internal error" }, { status: 500, headers: CORS });
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Internal error" }, { status: 500, headers: cors });
   }
 }
 
@@ -230,10 +256,11 @@ export async function POST(req: Request) {
  * Query: ?id=<id> or Body: { id }
  */
 export async function DELETE(req: Request) {
+  const cors = buildCorsHeaders(req);
   try {
     const userId = await resolveUserId(req);
     if (!userId) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: CORS });
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: cors });
     }
 
     const { searchParams } = new URL(req.url);
@@ -247,7 +274,7 @@ export async function DELETE(req: Request) {
     }
 
     if (!id) {
-      return NextResponse.json({ error: "Missing credential id" }, { status: 400, headers: CORS });
+      return NextResponse.json({ error: "Missing credential id" }, { status: 400, headers: cors });
     }
 
     const existing = await db.siteCredential.findFirst({
@@ -255,16 +282,16 @@ export async function DELETE(req: Request) {
     });
 
     if (!existing) {
-      return NextResponse.json({ error: "Credential not found" }, { status: 404, headers: CORS });
+      return NextResponse.json({ error: "Credential not found" }, { status: 404, headers: cors });
     }
 
     await db.siteCredential.delete({
       where: { id },
     });
 
-    return NextResponse.json({ success: true, deletedId: id }, { headers: CORS });
+    return NextResponse.json({ success: true, deletedId: id }, { headers: cors });
   } catch (err: unknown) {
     console.error("[api/autopilot/credentials/DELETE]", err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Internal error" }, { status: 500, headers: CORS });
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Internal error" }, { status: 500, headers: cors });
   }
 }

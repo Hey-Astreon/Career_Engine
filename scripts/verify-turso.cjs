@@ -1,6 +1,17 @@
 // scripts/verify-turso.cjs
+const crypto = require('crypto');
 const fs = require('fs');
 const { createClient } = require('@libsql/client');
+
+function appendGithubEnv(envFile, entries) {
+  const delimiter = `EOF_${crypto.randomBytes(12).toString('hex')}`;
+  const lines = [];
+  for (const [key, rawValue] of Object.entries(entries)) {
+    const cleanValue = String(rawValue ?? '').replace(/[\r\n]+/g, '');
+    lines.push(`${key}<<${delimiter}\n${cleanValue}\n${delimiter}\n`);
+  }
+  fs.appendFileSync(envFile, lines.join(''));
+}
 
 function tryExtractUrl(s) {
   if (!s) return null;
@@ -86,25 +97,29 @@ async function verify() {
     process.exit(1);
   }
 
-  // Export to GITHUB_ENV if running in GitHub Actions CI
+  const sanitizedUrl = cleanUrl.replace(/[\r\n]+/g, '');
+  const sanitizedToken = cleanToken.replace(/[\r\n]+/g, '');
+
+  // Export to GITHUB_ENV using randomized heredoc delimiters to prevent env injection
   if (process.env.GITHUB_ENV) {
-    fs.appendFileSync(
-      process.env.GITHUB_ENV,
-      `TURSO_DATABASE_URL=${cleanUrl}\nDATABASE_URL=${cleanUrl}\nTURSO_AUTH_TOKEN=${cleanToken}\n`
-    );
+    appendGithubEnv(process.env.GITHUB_ENV, {
+      TURSO_DATABASE_URL: sanitizedUrl,
+      DATABASE_URL: sanitizedUrl,
+      TURSO_AUTH_TOKEN: sanitizedToken,
+    });
   }
 
   // Also expose to current process env for subsequent in-process calls
-  process.env.TURSO_DATABASE_URL = cleanUrl;
-  process.env.DATABASE_URL = cleanUrl;
-  process.env.TURSO_AUTH_TOKEN = cleanToken;
+  process.env.TURSO_DATABASE_URL = sanitizedUrl;
+  process.env.DATABASE_URL = sanitizedUrl;
+  process.env.TURSO_AUTH_TOKEN = sanitizedToken;
 
-  const maskedUrl = cleanUrl.replace(/:\/\/.*@/, '://***@');
+  const maskedUrl = sanitizedUrl.replace(/:\/\/.*@/, '://***@');
   console.log(`🔐 Successfully Resolved Turso Cloud URL: ${maskedUrl}`);
-  console.log(`🔑 Successfully Resolved Turso Cloud Token: eyJ... (length: ${cleanToken.length})`);
+  console.log(`🔑 Successfully Resolved Turso Cloud Token: eyJ... (length: ${sanitizedToken.length})`);
 
   try {
-    const client = createClient({ url: cleanUrl, authToken: cleanToken });
+    const client = createClient({ url: sanitizedUrl, authToken: sanitizedToken });
     const res = await client.execute('SELECT count(*) as count FROM opportunities');
     const count = res.rows[0].count;
     console.log(`✅ Turso Cloud Connected & Verified: Schema is intact with ${count} existing opportunities.`);

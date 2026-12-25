@@ -1,7 +1,20 @@
 import crypto from "crypto";
 
-const SECRET = process.env.NEXTAUTH_SECRET ?? "fallback-secret";
 const TOKEN_TTL = 90 * 24 * 60 * 60 * 1000; // 90 days in ms
+const TEST_ONLY_SIGNING_SEED = "vitest-local-autopilot-signing-key";
+
+function getTokenSecret(): string {
+  const configured = process.env.NEXTAUTH_SECRET?.trim();
+  if (configured) return configured;
+
+  if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
+    return TEST_ONLY_SIGNING_SEED;
+  }
+
+  throw new Error(
+    "[tokenUtils] NEXTAUTH_SECRET is required outside test environments."
+  );
+}
 
 /**
  * Generate a signed, stateless autopilot token for a user.
@@ -12,12 +25,13 @@ export function generateAutopilotToken(userId: string): string {
     throw new Error("Cannot generate autopilot token for undefined/null userId");
   }
 
+  const secret = getTokenSecret();
   const payload = Buffer.from(
     JSON.stringify({ uid: userId, exp: Date.now() + TOKEN_TTL })
   ).toString("base64url");
 
   const sig = crypto
-    .createHmac("sha256", SECRET)
+    .createHmac("sha256", secret)
     .update(payload)
     .digest("base64url");
 
@@ -28,6 +42,8 @@ export function generateAutopilotToken(userId: string): string {
  * Verify a token. Returns the userId if valid, null if expired or tampered.
  */
 export function verifyAutopilotToken(token: string): string | null {
+  if (!token) return null;
+  const secret = getTokenSecret();
   try {
     const dotIdx = token.lastIndexOf(".");
     if (dotIdx === -1) return null;
@@ -36,7 +52,7 @@ export function verifyAutopilotToken(token: string): string | null {
     const sig = token.slice(dotIdx + 1);
 
     const expected = crypto
-      .createHmac("sha256", SECRET)
+      .createHmac("sha256", secret)
       .update(payload)
       .digest("base64url");
 

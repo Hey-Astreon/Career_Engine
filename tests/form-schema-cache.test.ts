@@ -13,6 +13,7 @@ import {
   recordSchemaFeedback,
 } from "@/lib/autopilot/formSchemaCache";
 import { GET, POST } from "@/app/api/autopilot/schema-cache/route";
+import { generateAutopilotToken } from "@/lib/autopilot/tokenUtils";
 import { db } from "@/lib/db";
 
 describe("AstrePilot V3 Form Schema Cache Engine", () => {
@@ -115,14 +116,32 @@ describe("AstrePilot V3 Form Schema Cache Engine", () => {
       expect(data.cached).toBe(false);
     });
 
-    it("accepts telemetry feedback via POST", async () => {
+    it("rejects unauthenticated telemetry POST with 401", async () => {
+      const req = new Request("http://localhost:3000/api/autopilot/schema-cache", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fingerprint: testFingerprint,
+          feedback: { success: true },
+        }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(401);
+    });
+
+    it("accepts authenticated telemetry feedback via POST", async () => {
       await saveFormSchema("workday.com", testFingerprint, [
         { elementId: "email", fieldType: "EMAIL" as const, confidence: 0.98 },
       ]);
 
+      const token = generateAutopilotToken("schema_cache_test_user");
       const req = new Request("http://localhost:3000/api/autopilot/schema-cache", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify({
           fingerprint: testFingerprint,
           feedback: { success: true },

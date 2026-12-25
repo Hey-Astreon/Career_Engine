@@ -72,12 +72,18 @@ export async function queryMultiProviderLLM(
     try {
       const fullPrompt = `${systemPrompt}\n\n${userPrompt}`;
       const res = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${geminiKey}`,
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
         {
           contents: [{ parts: [{ text: fullPrompt }] }],
           generationConfig: responseJson ? { responseMimeType: "application/json" } : undefined,
         },
-        { timeout: 12000 }
+        {
+          headers: {
+            "x-goog-api-key": geminiKey,
+            "Content-Type": "application/json",
+          },
+          timeout: 12000,
+        }
       );
       const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (text) return { text: cleanJsonResponse(text), provider: "gemini" };

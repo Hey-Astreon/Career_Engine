@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout Code
@@ -40,6 +40,16 @@ jobs:
           TURSO_DATABASE_URL: ""
           TURSO_AUTH_TOKEN: ""
           NEXTAUTH_SECRET: "stride-continuous-integration-jwt-secret-key-2026"
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: API Auth & Security Static Gate
+        run: node scripts/audit-api-auth.cjs
+
+      - name: Production Dependency Audit (Non-Breaking)
+        run: npm audit --omit=dev --audit-level=high
+        continue-on-error: true
 
       - name: Lint
         run: npm run lint

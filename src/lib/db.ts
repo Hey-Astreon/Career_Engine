@@ -73,8 +73,14 @@ function createPrismaClient() {
     authToken = remoteAuthToken;
     console.log(`[DB] Connected to Turso Cloud LibSQL (${url.replace(/:\/\/.*@/, "://***@")})`);
   } else {
-    if ((process.env.CI || process.env.NODE_ENV === "production") && !isTestEnv) {
-      console.warn(`[DB WARNING] No remote Turso URL detected in CI/Production! Falling back to local SQLite.`);
+    const isProdBuild = process.env.NEXT_PHASE === "phase-production-build";
+    if (process.env.NODE_ENV === "production" && !isTestEnv && !isProdBuild) {
+      throw new Error(
+        "[DB] Remote TURSO_DATABASE_URL is required in production runtime (refusing silent local SQLite fallback)."
+      );
+    }
+    if (process.env.CI && !isTestEnv && !isProdBuild) {
+      console.warn(`[DB WARNING] No remote Turso URL detected in CI! Falling back to local SQLite.`);
     }
     url = `file:${path.join(process.cwd(), "prisma", "dev.db").replace(/\\/g, "/")}`;
   }

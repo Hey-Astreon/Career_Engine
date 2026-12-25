@@ -6,6 +6,10 @@ on:
     - cron: '0 */3 * * *'
   workflow_dispatch:
 
+concurrency:
+  group: job-sync
+  cancel-in-progress: false
+
 jobs:
   scrape-and-sync:
     name: 🌐 19-Source Discovery Sync
