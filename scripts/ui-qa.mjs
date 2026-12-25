@@ -15,10 +15,84 @@
  */
 
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+
+const STATIC_MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ico": "image/x-icon",
+};
+
+function startStaticServer(rootDir) {
+  const normalizedRoot = path.resolve(rootDir);
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      try {
+        const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+        let pathname = decodeURIComponent(reqUrl.pathname);
+        if (pathname === "/") pathname = "/index.html";
+        if (pathname.includes("\0")) {
+          res.writeHead(400);
+          res.end("Bad Request");
+          return;
+        }
+        const candidate = path.resolve(normalizedRoot, "." + pathname);
+        if (candidate !== normalizedRoot && !candidate.startsWith(normalizedRoot + path.sep)) {
+          res.writeHead(403);
+          res.end("Forbidden");
+          return;
+        }
+        let targetFile = candidate;
+        if (fs.existsSync(targetFile) && fs.statSync(targetFile).isDirectory()) {
+          targetFile = path.join(targetFile, "index.html");
+        }
+        if (!fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
+          if (pathname === "/favicon.ico") {
+            res.writeHead(204);
+            res.end();
+            return;
+          }
+          res.writeHead(404);
+          res.end("Not Found");
+          return;
+        }
+        const ext = path.extname(targetFile).toLowerCase();
+        res.writeHead(200, { "Content-Type": STATIC_MIME[ext] || "application/octet-stream" });
+        fs.createReadStream(targetFile).pipe(res);
+      } catch {
+        res.writeHead(400);
+        res.end("Bad Request");
+      }
+    });
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({
+        port: addr.port,
+        close: () =>
+          new Promise((done) => {
+            if (typeof server.closeAllConnections === "function") server.closeAllConnections();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -538,19 +612,26 @@ async function main() {
     }
 
     if (opts.mode === "coco") {
-      const cocoHtml = path.resolve(HUB_ROOT, "Coco AI", "index.html");
+      const cocoDir = path.resolve(HUB_ROOT, "Coco AI");
+      const cocoHtml = path.join(cocoDir, "index.html");
       if (!fs.existsSync(cocoHtml)) {
         throw new Error(`Coco AI HTML not found at ${cocoHtml}`);
       }
-      const results = await auditTarget(
-        browser,
-        pathToFileURL(cocoHtml).href,
-        [
-          { width: 1280, height: 800 },
-          { width: 420, height: 720 },
-        ],
-        { saveScreenshots: true, outDir: opts.outDir, slug: "coco" }
-      );
+      const staticSrv = await startStaticServer(cocoDir);
+      let results;
+      try {
+        results = await auditTarget(
+          browser,
+          `http://127.0.0.1:${staticSrv.port}/index.html`,
+          [
+            { width: 1280, height: 800 },
+            { width: 420, height: 720 },
+          ],
+          { saveScreenshots: true, outDir: opts.outDir, slug: "coco" }
+        );
+      } finally {
+        await staticSrv.close();
+      }
       const summary = printReport("Coco AI/index.html", channel, results, opts.json);
       process.exit(!opts.reportOnly && summary.total > 0 ? 1 : 0);
     }

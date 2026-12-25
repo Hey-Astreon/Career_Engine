@@ -177,7 +177,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ credentials: safeList }, { headers: cors });
   } catch (err: unknown) {
     console.error("[api/autopilot/credentials/GET]", err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Internal error" }, { status: 500, headers: cors });
+    return NextResponse.json({ error: "Unable to load saved credentials." }, { status: 500, headers: cors });
   }
 }
 
@@ -247,7 +247,7 @@ export async function POST(req: Request) {
     );
   } catch (err: unknown) {
     console.error("[api/autopilot/credentials/POST]", err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Internal error" }, { status: 500, headers: cors });
+    return NextResponse.json({ error: "Unable to save credential." }, { status: 500, headers: cors });
   }
 }
 
@@ -292,6 +292,6 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ success: true, deletedId: id }, { headers: cors });
   } catch (err: unknown) {
     console.error("[api/autopilot/credentials/DELETE]", err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Internal error" }, { status: 500, headers: cors });
+    return NextResponse.json({ error: "Unable to delete credential." }, { status: 500, headers: cors });
   }
 }

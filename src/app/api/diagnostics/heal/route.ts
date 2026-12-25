@@ -107,6 +107,7 @@ export async function POST(req: Request) {
         source: "internal-fallback",
       });
     } catch (probeErr) {
+      console.error("[api/diagnostics/heal/probe]", probeErr);
       return NextResponse.json({
         success: true,
         provider: providerKey,
@@ -115,7 +116,7 @@ export async function POST(req: Request) {
           healthy: false,
           endpoint: probeUrl,
           statusCode: 0,
-          error: probeErr instanceof Error ? probeErr.message : "Network probe failed",
+          error: "Network probe failed",
           message: "Endpoint connection timed out or failed. Self-healer selector inspection recommended.",
         },
         source: "internal-fallback",
@@ -124,7 +125,7 @@ export async function POST(req: Request) {
   } catch (err) {
     console.error("[api/diagnostics/heal]", err);
     return NextResponse.json(
-      { success: false, error: err instanceof Error ? err.message : "Internal error" },
+      { success: false, error: "Diagnostic check failed. Please try again." },
       { status: 500 }
     );
   }

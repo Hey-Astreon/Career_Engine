@@ -129,17 +129,21 @@ export default function ScreeningVaultCard() {
         }),
       });
 
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Failed to save to vault");
+        setAddError(
+          res.status === 401
+            ? "Your session expired. Please sign in again to save entries."
+            : "Could not save this Q&A entry. Please check your input and try again."
+        );
+        return;
       }
 
       setNewQuestion("");
       setNewAnswer("");
       setIsAdding(false);
       fetchVault();
-    } catch (err: unknown) {
-      setAddError(err instanceof Error ? err.message : "Failed to save");
+    } catch {
+      setAddError("Network error while saving. Please try again.");
     } finally {
       setSaving(false);
     }

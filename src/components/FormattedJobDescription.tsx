@@ -71,8 +71,8 @@ export function FormattedJobDescription({ description, canFetchSourceText, onFet
     setFetchError(null);
     try {
       await onFetchSourceText();
-    } catch (error) {
-      setFetchError(error instanceof Error ? error.message : "Unable to retrieve the source description.");
+    } catch {
+      setFetchError("Unable to retrieve the full description right now. Open the original application page to view the full role.");
     } finally {
       setIsFetching(false);
     }

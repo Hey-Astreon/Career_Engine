@@ -25,17 +25,32 @@ const stagger = {
 };
 
 /* ── Live Metrics Hook ── */
-function useLiveMetrics() {
-  const [metrics, setMetrics] = useState({ totalJobsIndexed: 2840, totalProviders: 21 });
+type LiveMetrics = { totalJobsIndexed: number | null; totalProviders: number | null };
+
+function useLiveMetrics(): LiveMetrics {
+  const [metrics, setMetrics] = useState<LiveMetrics>({
+    totalJobsIndexed: null,
+    totalProviders: null,
+  });
   useEffect(() => {
-    fetch("/api/public/metrics")
-      .then((r) => r.json())
+    const controller = new AbortController();
+    fetch("/api/public/metrics", { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d && typeof d.totalJobsIndexed === "number" && d.totalJobsIndexed > 0) {
-          setMetrics(d);
-        }
+        if (!d) return;
+        setMetrics({
+          totalJobsIndexed:
+            typeof d.totalJobsIndexed === "number" && d.totalJobsIndexed >= 0
+              ? d.totalJobsIndexed
+              : null,
+          totalProviders:
+            typeof d.totalProviders === "number" && d.totalProviders >= 0
+              ? d.totalProviders
+              : null,
+        });
       })
       .catch(() => {});
+    return () => controller.abort();
   }, []);
   return metrics;
 }
@@ -91,7 +106,7 @@ function ModernAgencyNavbar() {
               <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
             </span>
             <span className="text-[12px] font-medium text-[#52525b]">
-              21 ATS Pipelines Online • {liveTime || "Sync Active"}
+              Direct ATS Pipelines Online • {liveTime || "Sync Active"}
             </span>
           </div>
         </div>
@@ -139,7 +154,7 @@ function ModernAgencyNavbar() {
 /* ════════════════════════════════════════════════════════════════════════════
    HERO SECTION (High-Authority Typography, Human & Relatable)
    ════════════════════════════════════════════════════════════════════════════ */
-function ModernAgencyHero({ metrics }: { metrics: { totalJobsIndexed: number; totalProviders: number } }) {
+function ModernAgencyHero({ metrics }: { metrics: LiveMetrics }) {
   return (
     <section className="relative pt-32 sm:pt-40 pb-16 px-6 sm:px-10 overflow-hidden bg-[#fafafa]">
       {/* Next-Gen Living Terminal Hero Background */}
@@ -222,7 +237,7 @@ function ModernAgencyHero({ metrics }: { metrics: { totalJobsIndexed: number; to
           >
             <div className="p-3 text-center border-r border-slate-100 last:border-r-0">
               <div className="font-display text-[28px] sm:text-[34px] font-extrabold tracking-tight text-[#090d16]">
-                {metrics.totalJobsIndexed > 0 ? metrics.totalJobsIndexed.toLocaleString() : "2,840+"}
+                {metrics.totalJobsIndexed !== null ? metrics.totalJobsIndexed.toLocaleString() : "—"}
               </div>
               <div className="text-[11px] font-bold text-[#64748b] tracking-wider uppercase mt-1">
                 Active Remote Roles
@@ -231,7 +246,7 @@ function ModernAgencyHero({ metrics }: { metrics: { totalJobsIndexed: number; to
 
             <div className="p-3 text-center sm:border-r border-slate-100">
               <div className="font-display text-[28px] sm:text-[34px] font-extrabold tracking-tight text-[#090d16]">
-                {metrics.totalProviders > 0 ? `${metrics.totalProviders}+` : "21+"}
+                {metrics.totalProviders !== null ? `${metrics.totalProviders}` : "—"}
               </div>
               <div className="text-[11px] font-bold text-[#64748b] tracking-wider uppercase mt-1">
                 Direct ATS Feeds

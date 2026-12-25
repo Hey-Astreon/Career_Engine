@@ -71,10 +71,15 @@ export function ProfileEditModal({ isOpen, onClose }: ProfileEditModalProps) {
         body: JSON.stringify(formData),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
 
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to update profile");
+      if (!res.ok || !data?.success) {
+        setErrorMsg(
+          res.status === 401
+            ? "Your session expired. Please sign in again and retry."
+            : "Could not save your profile changes. Please check your inputs and try again."
+        );
+        return;
       }
 
       updateActiveProfile(data.profile);
@@ -82,8 +87,8 @@ export function ProfileEditModal({ isOpen, onClose }: ProfileEditModalProps) {
       setTimeout(() => {
         onClose();
       }, 900);
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Something went wrong saving your profile.");
+    } catch {
+      setErrorMsg("Network error while saving your profile. Please try again.");
     } finally {
       setIsSaving(false);
     }

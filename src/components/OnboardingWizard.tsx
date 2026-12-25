@@ -149,8 +149,11 @@ export default function OnboardingWizard() {
       if (res.ok) {
         router.push("/dashboard");
       } else {
-        const err = await res.json().catch(() => ({}));
-        setSubmitError(err.message || "Could not create profile. Please try again.");
+        setSubmitError(
+          res.status === 401
+            ? "Your session expired. Please sign in again and retry."
+            : "Could not create profile. Please check your details and try again."
+        );
       }
     } catch {
       setSubmitError("Network error. Check your connection and try again.");
