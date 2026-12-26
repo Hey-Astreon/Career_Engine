@@ -1,0 +1,20 @@
+version: 1
+frontend:
+  phases:
+    preBuild:
+      commands:
+        - export PUPPETEER_SKIP_DOWNLOAD=true
+        - export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+        - npm ci --no-audit --no-fund
+    build:
+      commands:
+        - env | grep -E '^(DATABASE_URL|TURSO_DATABASE_URL|TURSO_AUTH_TOKEN|NEXTAUTH_URL|NEXTAUTH_SECRET|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|GITHUB_ID|GITHUB_SECRET|GEMINI_API_KEY|GROQ_API_KEY|CEREBRAS_API_KEY|NVIDIA_NIM_API_KEY|EMAIL_SERVER|EMAIL_FROM|AUTO_START_SCHEDULER)=' >> .env.production || true
+        - npm run build
+  artifacts:
+    baseDirectory: .next
+    files:
+      - '**/*'
+  cache:
+    paths:
+      - node_modules/**/*
+      - .next/cache/**/*
